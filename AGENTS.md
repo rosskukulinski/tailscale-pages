@@ -1,32 +1,43 @@
-# Working on tailscale-pages
+# Working on Tailscale Pages
 
-For people and coding agents alike. The release and CI automation here is
-borrowed from [tailworks](https://github.com/rosskukulinski/tailworks),
-trimmed to fit one Go binary.
+Notes for agents (and people) changing this repo. The README covers what the
+project is and how it's used. The release and CI automation is borrowed from
+[tailworks](https://github.com/rosskukulinski/tailworks), trimmed to fit one
+Go binary.
 
-## Before you open a PR
+## Build and test
 
-1. `make lint test`. CI (`.github/workflows/ci.yml`) runs exactly these
-   two, plus a two-platform `docker build`; `ci-ok` is the one check that
-   gates a merge.
+1. `make lint test` before you push. CI (`.github/workflows/ci.yml`) runs
+   exactly these two, plus a two-platform `docker build`; `ci-ok` is the one
+   check that gates a merge.
    - `make lint`: gofmt, go vet, staticcheck, govulncheck, shellcheck
      (skipped locally if not installed; required in CI), check-secrets.
-   - `make test`: `go test -race -count=1 ./...`. That includes
-     `TestActionScript`, which runs `scripts/action.sh` against a stand-in
-     control plane: change the action, keep that test passing.
-2. Touched tsnet, auth (`WhoIs`, grants) or bumped `tailscale.com`? CI has
-   no tailnet. Run it against a real one (`make run`, deploy a site) and
-   say so in the PR's Tests section.
-3. `make hooks` once per clone installs a pre-commit hook that refuses
+   - `make test`: `go test -race -count=1 ./...`.
+2. `internal/server/action_test.go` drives `scripts/action.sh` (the GitHub
+   Action) against a stand-in control plane. Change the action's behaviour
+   there, not only in the script.
+3. Nothing in CI starts a real tsnet node. If you change node startup,
+   shutdown, certs or `WhoIs` auth, or bump `tailscale.com`, say in the PR
+   how you checked it on a real tailnet (`make run`, deploy a site).
+4. `make hooks` once per clone installs a pre-commit hook that refuses
    staged credentials. Put your own tailnet name and private hostnames, one
    regex per line, in `.git/info/private-patterns`; `make lint` fails if a
    tracked file matches one. Docs use `tailnet-name.ts.net`.
-4. Label the PR for the release notes (below).
+5. Label the PR for the release notes (below).
 
 Lint tools are pinned in `tools/go.mod`, a separate module, so they never
 change what tspages builds against.
 
+## Layout
+
+- `internal/store`: on-disk deployments. Site trees are immutable once
+  written; going live is only the `current` symlink swap.
+- `internal/server`: tsnet nodes, the control API, auth and static serving.
+- `cmd/tspages`: the CLI. `action.yml` + `scripts/action.sh`: the Action.
+
 ## Labels
+
+### Release notes
 
 Release notes are generated from merged PRs, grouped by label
 (`.github/release.yml`):
@@ -46,20 +57,32 @@ file their own (`scripts/tracking-issue.sh`): `security` for a govulncheck
 finding, `flaky-test` for a failing scheduled test run. Each keeps one open
 issue, comments on it while the problem lasts, and closes it once clean.
 
-Two labels say who moves next. An open issue has at most one:
+`make labels` creates or updates the non-default labels (`scripts/labels.sh`).
+
+### Who acts next
+
+Two labels say whether an issue is waiting on the maintainer or ready for an
+agent. An open issue has at most one of them.
 
 - **`needs-decision`**: blocked on the maintainer, for a design choice, a
-  product call, or an answer. Agents don't start these. When you file one,
-  list the options with their trade-offs and your recommendation. Add it to
-  an existing issue when your work stops on such a question, and put the
-  question in a comment.
-- **`agent-ready`**: scoped and decided. The body says what to change and
-  how to know it's done. The maintainer adds it, usually in place of
-  `needs-decision`. An agent may file one directly for a confirmed bug with
-  a clear fix. When you start one, comment with your branch name. If you
-  find an undecided question in it, stop, and swap it for `needs-decision`.
+  product call, or an answer to a question. Agents don't start work on these
+  issues.
+  - Add it when you file an issue that you can't resolve without such a
+    choice. Say so in the issue body: list the options with their
+    trade-offs, give your recommendation, and say what happens meanwhile.
+  - Also add it to an existing issue when your work stops on such a
+    question. Put the question in a comment.
+- **`agent-ready`**: scoped and decided, so any agent can pick it up without
+  asking anything. The body says what to change and how to know it's done.
+  - The maintainer adds it, usually when replacing `needs-decision` with the
+    answer.
+  - An agent may file an issue with it directly when nothing is left to
+    decide: a confirmed bug with a clear fix, or a flaky test.
+  - When you start on one, comment with your branch name, so two agents
+    don't take the same issue.
 
-`make labels` creates or updates the non-default labels (`scripts/labels.sh`).
+When you pick up an `agent-ready` issue and find a decision that isn't in it,
+stop. Swap the label for `needs-decision` and comment with the question.
 
 ## Releasing
 
