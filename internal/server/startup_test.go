@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -296,6 +299,11 @@ func TestRemoveSiteDuringStartup(t *testing.T) {
 			f := newFakeStarter("p-doomed")
 			f.ignoreCancel = ignoreCancel
 			s := newTestServer(t, f, "doomed")
+			// Stand in for the state tsnet writes while starting.
+			stateDir := filepath.Join(s.cfg.StateDir, "p-doomed")
+			if err := os.MkdirAll(stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 
 			ch := ensureAsync(s, "doomed")
 			f.waitEntered(t, "p-doomed")
@@ -329,6 +337,9 @@ func TestRemoveSiteDuringStartup(t *testing.T) {
 			}
 			if ignoreCancel {
 				f.waitClosed(t, "p-doomed")
+			}
+			if _, err := os.Stat(stateDir); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("state dir left behind: %v", err)
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()

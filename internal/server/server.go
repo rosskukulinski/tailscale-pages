@@ -337,6 +337,11 @@ func (s *Server) removeSite(name string) {
 	if p != nil {
 		<-p.done
 		n, ok = p.orphan, p.orphan != nil
+		if !ok {
+			// The start was cancelled before the node came up, so no
+			// device was registered, but tsnet may have written state.
+			_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, s.cfg.SitePrefix+name))
+		}
 	}
 	if !ok {
 		return
