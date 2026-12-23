@@ -1,0 +1,9 @@
+# Keep secrets and local state out of the build context: the Dockerfile
+# copies the whole directory (COPY . .), and Docker doesn't read .gitignore.
+.git
+.env
+.env.*
+!.env.example
+data
+bin
+dist

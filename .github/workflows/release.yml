@@ -56,9 +56,19 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           REHEARSAL: ${{ github.event.inputs.rehearsal }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ "$REF_TYPE" = tag ] && [ "$REHEARSAL" != true ]; then
             sh scripts/release-check.sh "$REF_NAME"
+            # A published release stays what it was: re-pushing its tag must
+            # not rebuild and replace its tarballs and image. A draft (or no
+            # release yet) continues, so a failed release can be re-run.
+            draft=$(gh release view "$REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || true)
+            if [ "$draft" = false ]; then
+              echo "::error::$REF_NAME is already published; cut a new version instead of re-pushing its tag"
+              exit 1
+            fi
             echo "version=$REF_NAME" >>"$GITHUB_OUTPUT"
             echo "rehearsal=false" >>"$GITHUB_OUTPUT"
           else
