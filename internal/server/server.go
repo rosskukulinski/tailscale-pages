@@ -58,9 +58,40 @@ type Server struct {
 	control *node
 	audit   *audit.Log
 
-	mu    sync.Mutex
-	sites map[string]*node
+	// startNode brings up a tsnet node and serves the handler mkHandler
+	// returns for it. A field so tests can substitute a fake; New sets it
+	// to startTSNode.
+	startNode func(ctx context.Context, hostname string, mkHandler func(*tsnet.Server) (http.Handler, error)) (*node, error)
+
+	// mu guards the fields below. It is never held while a node starts.
+	mu       sync.Mutex
+	sites    map[string]*node
+	starting map[string]*pending // sites whose node is coming up
+	closed   bool                // Run is shutting down; start no more nodes
 }
+
+// pending is a site node that is starting. Callers of ensureSite for the
+// same site wait on done and share the result.
+type pending struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	n      *node
+	err    error
+
+	// Set under s.mu. removed: removeSite was called while the node was
+	// starting; orphan is then the node, if it came up, for removeSite to
+	// log out and close.
+	removed bool
+	orphan  *node
+}
+
+var (
+	errSiteRemoved  = errors.New("site was deleted while its node was starting")
+	errShuttingDown = errors.New("server is shutting down")
+)
+
+// maxConcurrentStarts bounds how many existing sites Run starts at once.
+const maxConcurrentStarts = 8
 
 type node struct {
 	hostname string
@@ -71,7 +102,9 @@ type node struct {
 
 // New returns a Server for cfg.
 func New(cfg Config) *Server {
-	return &Server{cfg: cfg, sites: map[string]*node{}, audit: auditLog(cfg.Store)}
+	s := &Server{cfg: cfg, sites: map[string]*node{}, starting: map[string]*pending{}, audit: auditLog(cfg.Store)}
+	s.startNode = s.startTSNode
+	return s
 }
 
 // Run brings up the control plane and every deployed site, then blocks until
@@ -91,13 +124,25 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listing sites: %w", err)
 	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrentStarts)
 	for _, site := range sites {
-		n, err := s.ensureSite(site.Name)
-		if err != nil {
-			log.Printf("site %s: %v", site.Name, err)
-			continue
-		}
-		log.Printf("site %s: https://%s", site.Name, n.fqdn)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			n, err := s.ensureSite(site.Name)
+			if err != nil {
+				log.Printf("site %s: %v", site.Name, err)
+				return
+			}
+			log.Printf("site %s: https://%s", site.Name, n.fqdn)
+		}()
 	}
 
 	syncDone := make(chan struct{})
@@ -109,7 +154,24 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	<-ctx.Done()
+	// Stop new starts (so the branch-sync poller can't start any), wait
+	// for the poller to return and for in-flight starts to finish (their
+	// contexts derive from ctx, so they fail fast), then close every
+	// running node.
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	<-syncDone
+	wg.Wait()
+	s.mu.Lock()
+	inflight := make([]*pending, 0, len(s.starting))
+	for _, p := range s.starting {
+		inflight = append(inflight, p)
+	}
+	s.mu.Unlock()
+	for _, p := range inflight {
+		<-p.done
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, n := range s.sites {
@@ -119,9 +181,9 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
-// startNode brings up a tsnet node and serves the handler mkHandler
+// startTSNode brings up a tsnet node and serves the handler mkHandler
 // returns for it.
-func (s *Server) startNode(ctx context.Context, hostname string, mkHandler func(*tsnet.Server) (http.Handler, error)) (*node, error) {
+func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler func(*tsnet.Server) (http.Handler, error)) (*node, error) {
 	logf := func(string, ...any) {}
 	if s.cfg.Verbose {
 		logf = func(format string, args ...any) { log.Printf("["+hostname+"] "+format, args...) }
@@ -173,7 +235,9 @@ func (n *node) close() {
 	for _, hs := range n.servers {
 		_ = hs.Shutdown(ctx)
 	}
-	_ = n.ts.Close()
+	if n.ts != nil {
+		_ = n.ts.Close()
+	}
 }
 
 func redirectHTTPS(fqdn string) http.Handler {
@@ -183,24 +247,49 @@ func redirectHTTPS(fqdn string) http.Handler {
 }
 
 // ensureSite starts the tsnet node for a site if it isn't already running.
-// TODO: this holds s.mu while the node comes up; use per-site singleflight
-// if deploys of different new sites need to run concurrently.
+// Concurrent calls for the same site share one startup; s.mu is not held
+// while the node comes up.
 func (s *Server) ensureSite(name string) (*node, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if n, ok := s.sites[name]; ok {
+		s.mu.Unlock()
 		return n, nil
 	}
+	if p, ok := s.starting[name]; ok {
+		s.mu.Unlock()
+		<-p.done
+		return p.n, p.err
+	}
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errShuttingDown
+	}
 	ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)
-	defer cancel()
+	p := &pending{done: make(chan struct{}), cancel: cancel}
+	s.starting[name] = p
+	s.mu.Unlock()
+
 	n, err := s.startNode(ctx, s.cfg.SitePrefix+name, func(ts *tsnet.Server) (http.Handler, error) {
 		return s.siteNodeHandler(ts, name)
 	})
-	if err != nil {
-		return nil, err
+	cancel()
+
+	s.mu.Lock()
+	delete(s.starting, name)
+	switch {
+	case p.removed:
+		p.orphan = n // nil if startup failed; removeSite cleans up
+		n, err = nil, errSiteRemoved
+	case err == nil && s.closed:
+		n.close()
+		n, err = nil, errShuttingDown
+	case err == nil:
+		s.sites[name] = n
 	}
-	s.sites[name] = n
-	return n, nil
+	p.n, p.err = n, err
+	s.mu.Unlock()
+	close(p.done)
+	return n, err
 }
 
 // siteNodeHandler is the handler for site name's node ts. With
@@ -233,23 +322,45 @@ func (s *Server) siteDeployed(name, deployment string, meta *store.Meta) {
 
 // removeSite logs the site's node out of the tailnet (which removes the
 // device) and deletes its state.
+// If the node is still starting, removeSite cancels the startup and waits
+// for it, so a deleted site never ends up with a running node.
 func (s *Server) removeSite(name string) {
 	s.mu.Lock()
 	n, ok := s.sites[name]
 	delete(s.sites, name)
+	p := s.starting[name]
+	if p != nil {
+		p.removed = true
+		p.cancel()
+	}
 	s.mu.Unlock()
+	if p != nil {
+		<-p.done
+		n, ok = p.orphan, p.orphan != nil
+	}
 	if !ok {
 		return
 	}
-	if lc, err := n.ts.LocalClient(); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := lc.Logout(ctx); err != nil {
-			log.Printf("site %s: logout: %v", name, err)
-		}
-		cancel()
-	}
+	n.logout(name)
 	n.close()
 	_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, n.hostname))
+}
+
+// logout removes the node's device from the tailnet. Nodes from a test
+// starter have no tsnet server.
+func (n *node) logout(site string) {
+	if n.ts == nil {
+		return
+	}
+	lc, err := n.ts.LocalClient()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := lc.Logout(ctx); err != nil {
+		log.Printf("site %s: logout: %v", site, err)
+	}
 }
 
 // --- control plane ---
