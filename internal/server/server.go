@@ -447,8 +447,18 @@ func (s *Server) siteInfos() ([]siteInfo, error) {
 	return out, nil
 }
 
-func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+// visibleSiteInfos is siteInfos without the sites r's caller can't see.
+func (s *Server) visibleSiteInfos(r *http.Request) ([]siteInfo, error) {
 	infos, err := s.siteInfos()
+	if err != nil {
+		return nil, err
+	}
+	visible := s.controlVisible(r)
+	return slices.DeleteFunc(infos, func(si siteInfo) bool { return !visible(si.Name) }), nil
+}
+
+func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	infos, err := s.visibleSiteInfos(r)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -475,7 +485,7 @@ code{font-size:.9em}</style></head><body>
 </body></html>`))
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	infos, err := s.siteInfos()
+	infos, err := s.visibleSiteInfos(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -532,7 +542,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request) {
-	deps, err := s.cfg.Store.Deployments(r.PathValue("name"))
+	name := r.PathValue("name")
+	if !s.controlVisible(r)(name) {
+		writeError(w, http.StatusNotFound, store.ErrNotFound)
+		return
+	}
+	deps, err := s.cfg.Store.Deployments(name)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, err)
 		return

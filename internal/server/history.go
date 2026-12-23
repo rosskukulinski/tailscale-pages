@@ -73,7 +73,16 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	entries, err := s.audit.Read(site, limit)
+	// Filter each entry by its own site name: the log keeps entries of
+	// deleted sites, which aren't in the store's list.
+	visible := s.controlVisible(r)
+	if site != "" && !visible(site) {
+		writeError(w, http.StatusNotFound, store.ErrNotFound)
+		return
+	}
+	entries, err := s.audit.ReadFunc(func(e audit.Entry) bool {
+		return (site == "" || e.Site == site) && visible(e.Site)
+	}, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -118,7 +127,7 @@ code{font-size:.9em}</style></head><body>
 // entries. A deleted site still has a page while its history is in the log.
 func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !store.ValidName(name) {
+	if !store.ValidName(name) || !s.controlVisible(r)(name) {
 		http.NotFound(w, r)
 		return
 	}
