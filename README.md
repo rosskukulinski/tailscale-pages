@@ -205,7 +205,11 @@ From a checkout, `TS_AUTHKEY=... make run` does the same. Settings come from
 flags or the environment; `.env.example` lists the common ones.
 
 Keep the data directory. It holds the sites and each node's tailnet state,
-and if you lose it every site re-registers as a new node.
+and if you lose it every site re-registers as a new node. A new site
+node starts with a copy of the control node's Let's Encrypt account key
+(`certs/acme-account.key.pem` in its node state), so it doesn't register its own
+account and run into Let's Encrypt's limit of 10 registrations per IP every
+3 hours.
 
 ### Or in a container
 

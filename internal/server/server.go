@@ -250,6 +250,7 @@ func redirectHTTPS(fqdn string) http.Handler {
 // Concurrent calls for the same site share one startup; s.mu is not held
 // while the node comes up.
 func (s *Server) ensureSite(name string) (*node, error) {
+	s.shareControlACMEAccount(s.cfg.SitePrefix + name)
 	s.mu.Lock()
 	if n, ok := s.sites[name]; ok {
 		s.mu.Unlock()
