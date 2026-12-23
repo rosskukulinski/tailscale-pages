@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,64 @@ func TestServeStatic(t *testing.T) {
 		if c.body != "" && !strings.Contains(rec.Body.String(), c.body) {
 			t.Errorf("%s: body %q, want %q", c.path, rec.Body.String(), c.body)
 		}
+	}
+}
+
+// TestServeStaticDirRedirect checks the trailing-slash redirect for
+// directories: it is built from the cleaned path, so a request path
+// starting with // can't make it name another host (#36).
+func TestServeStaticDirRedirect(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":                {Data: []byte("home")},
+		"blog/index.html":           {Data: []byte("blog")},
+		"a b/index.html":            {Data: []byte("space")},
+		"\\evil.example/index.html": {Data: []byte("backslash")},
+		"404.html":                  {Data: []byte("custom 404")},
+	}
+	cases := []struct{ path, want string }{
+		{"/blog", "/blog/"},
+		{"/blog?x=1", "/blog/?x=1"},
+		{"/a%20b", "/a%20b/"},
+		{"//evil.example/%2f..", "/"},
+		{"//evil.example/..", "/"},
+		{"//evil.example/%2f../blog", "/blog/"},
+		{"//evil.example/%2f..?x=1", "/?x=1"},
+		{"///evil.example/%2f..", "/"},
+		{"/%5Cevil.example", "/%5Cevil.example/"},
+		{"/.//evil.example/..", "/"},
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		serveStatic(rec, httptest.NewRequest(http.MethodGet, c.path, nil), fsys, nil)
+		loc := rec.Header().Get("Location")
+		if rec.Code != http.StatusMovedPermanently || loc != c.want {
+			t.Errorf("%s: %d Location %q, want 301 %q", c.path, rec.Code, loc, c.want)
+		}
+		checkLocalLocation(t, c.path, loc)
+	}
+
+	// Not-found responses under such paths serve 404.html, with no Location.
+	for _, p := range []string{"//evil.example/%2f../missing", "//evil.example/missing", "//evil.example/"} {
+		rec := httptest.NewRecorder()
+		serveStatic(rec, httptest.NewRequest(http.MethodGet, p, nil), fsys, nil)
+		if rec.Code != 404 || rec.Body.String() != "custom 404" || rec.Header().Get("Location") != "" {
+			t.Errorf("%s: %d %q Location %q", p, rec.Code, rec.Body.String(), rec.Header().Get("Location"))
+		}
+	}
+}
+
+// checkLocalLocation fails unless loc is a path on this site: exactly "/",
+// or one "/" followed by something other than "/" or "\\".
+func checkLocalLocation(t *testing.T, req, loc string) {
+	t.Helper()
+	if loc == "/" || strings.HasPrefix(loc, "/?") {
+		return
+	}
+	if len(loc) < 2 || loc[0] != '/' || loc[1] == '/' || loc[1] == '\\' {
+		t.Errorf("%s: Location %q is not a local path", req, loc)
+	}
+	if u, err := url.Parse(loc); err != nil || u.Host != "" || u.Scheme != "" {
+		t.Errorf("%s: Location %q names a host", req, loc)
 	}
 }
 
@@ -323,6 +382,26 @@ func TestServeRedirectsAndHeaders(t *testing.T) {
 	}
 	if rec := serveGet(h, "/open/%2F%2Fevil.example"); rec.Header().Get("Location") != "/evil.example" {
 		t.Errorf("encoded open redirect: Location %q", rec.Header().Get("Location"))
+	}
+	// Rules match the cleaned path, so a // prefix on the request can't
+	// reach the Location either (#36).
+	for _, c := range []struct{ path, want string }{
+		{"//evil.example/%2f../old", "/new"},
+		{"//evil.example/%2f../old?x=1", "/new?x=1"},
+		{"//evil.example/../temp", "/new"},
+		{"/open//evil.example", "/evil.example"},
+		{"/open/%2F%5Cevil.example", "/%5Cevil.example"},
+		{"//evil.example/%2f../open/%2F%2F%2Fevil.example", "/evil.example"},
+	} {
+		rec := serveGet(h, c.path)
+		loc := rec.Header().Get("Location")
+		if rec.Code/100 != 3 || loc != c.want {
+			t.Errorf("%s: %d Location %q, want %q", c.path, rec.Code, loc, c.want)
+		}
+		checkLocalLocation(t, c.path, loc)
+	}
+	if rec := serveGet(h, "//evil.example/%2f../missing"); rec.Code != 404 || rec.Body.String() != "custom 404" || rec.Header().Get("Location") != "" {
+		t.Errorf("404 under //: %d %q Location %q", rec.Code, rec.Body.String(), rec.Header().Get("Location"))
 	}
 
 	// Rewrites serve another file with a 200, and _headers by request path.
