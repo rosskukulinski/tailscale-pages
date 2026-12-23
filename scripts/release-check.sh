@@ -14,7 +14,10 @@
 #
 # It prints every problem, then exits 1 if there was one.
 set -eu
-[ $# -eq 1 ] && [ -n "$1" ] || { echo "usage: release-check.sh <tag>  (make release-check TAG=vX.Y.Z)" >&2; exit 2; }
+if [ $# -ne 1 ] || [ -z "$1" ]; then
+	echo "usage: release-check.sh <tag>  (make release-check TAG=vX.Y.Z)" >&2
+	exit 2
+fi
 TAG=$1
 cd "$(git rev-parse --show-toplevel)"
 
@@ -27,7 +30,9 @@ printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
 newest=$(git tag --list 'v*.*.*' | grep -vx "$TAG" | sed 's/^v//' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
 if [ -n "$newest" ]; then
 	top=$(printf '%s\n%s\n' "$newest" "${TAG#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
-	[ "$top" = "${TAG#v}" ] && [ "$newest" != "${TAG#v}" ] || bad "$TAG is not newer than v$newest"
+	if [ "$top" != "${TAG#v}" ] || [ "$newest" = "${TAG#v}" ]; then
+		bad "$TAG is not newer than v$newest"
+	fi
 fi
 
 git fetch -q origin main 2>/dev/null || bad "could not fetch origin/main"
