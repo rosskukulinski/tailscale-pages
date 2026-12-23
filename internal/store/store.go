@@ -437,6 +437,13 @@ func extract(dst, gzDst string, r io.Reader, max int64) (*Manifest, error) {
 		if rel == "" {
 			continue
 		}
+		// path.Clean only knows '/'. On Windows '\' is a separator too, so
+		// "..\..\x" would survive it and filepath.Join would resolve it
+		// outside dst. Reject such names on every OS so behaviour doesn't
+		// depend on the host (IsLocal also refuses NUL, COM1, ... there).
+		if strings.Contains(h.Name, `\`) || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			return nil, fmt.Errorf("archive entry %q: unsafe path", h.Name)
+		}
 		target := filepath.Join(dst, filepath.FromSlash(rel))
 		switch h.Typeflag {
 		case tar.TypeDir:
