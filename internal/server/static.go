@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rosskukulinski/tspages/internal/rules"
 	"github.com/rosskukulinski/tspages/internal/store"
 )
 
@@ -34,14 +35,31 @@ func siteHandler(st *store.Store, name string) http.Handler {
 
 // serveStatic serves fsys. m describes its files and may be nil, for
 // deployments made before manifests existed.
+//
+// The deployment's _redirects rules run first, whether or not a file
+// matches; a 200 rule serves another path instead. Its _headers rules
+// apply to every response except redirects, matched on the request path.
 func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest) {
-	p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if p == "" {
-		p = "."
+	rs := m.SiteRules()
+	reqPath := requestPath(r.URL.Path)
+	p, rewritten := reqPath, false
+	if t, ok := rs.Redirect(reqPath, r.URL.RawQuery); ok {
+		if t.Status != http.StatusOK {
+			w.Header().Set("Location", t.Location)
+			w.WriteHeader(t.Status)
+			return
+		}
+		// The rewritten path is cleaned below, so it stays in the tree.
+		p, rewritten = t.Location, true
 	}
+	custom := func(h http.Header) { rs.ApplyHeaders(h, reqPath) }
 
-	if fi, err := fs.Stat(fsys, p); err == nil && fi.IsDir() {
-		if !strings.HasSuffix(r.URL.Path, "/") {
+	name := strings.TrimPrefix(path.Clean("/"+p), "/")
+	if name == "" {
+		name = "."
+	}
+	if fi, err := fs.Stat(fsys, name); err == nil && fi.IsDir() {
+		if !rewritten && !strings.HasSuffix(r.URL.Path, "/") {
 			target := r.URL.Path + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
@@ -49,11 +67,11 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Ma
 			http.Redirect(w, r, target, http.StatusMovedPermanently)
 			return
 		}
-		p = path.Join(p, "index.html")
+		name = path.Join(name, "index.html")
 	}
 
-	for _, cand := range []string{p, p + ".html"} {
-		if serveFile(w, r, fsys, m, cand) {
+	for _, cand := range []string{name, name + ".html"} {
+		if serveFile(w, r, fsys, m, cand, custom) {
 			return
 		}
 	}
@@ -61,18 +79,35 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Ma
 	if f, err := fsys.Open("404.html"); err == nil {
 		defer f.Close()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		custom(w.Header())
 		w.WriteHeader(http.StatusNotFound)
 		if r.Method != http.MethodHead {
 			_, _ = io.Copy(w, f)
 		}
 		return
 	}
+	custom(w.Header())
 	http.NotFound(w, r)
+}
+
+// requestPath is the cleaned request path, keeping a trailing slash, as
+// _headers and _redirects patterns match it.
+func requestPath(p string) string {
+	c := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && c != "/" {
+		c += "/"
+	}
+	return c
 }
 
 // serveFile serves name if it is a regular file, reporting whether it did.
 // It serves the gzip copy when there is one and the client accepts gzip.
-func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest, name string) bool {
+// custom applies the site's _headers after the defaults. The rules files
+// themselves are never served.
+func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest, name string, custom func(http.Header)) bool {
+	if name == rules.HeadersFile || name == rules.RedirectsFile {
+		return false
+	}
 	f, err := fsys.Open(name)
 	if err != nil {
 		return false
@@ -101,6 +136,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Mani
 		}
 	}
 	setFileHeaders(w.Header(), name, e, gzipped)
+	custom(w.Header())
 	http.ServeContent(w, r, fi.Name(), fi.ModTime(), rs)
 	return true
 }
@@ -108,8 +144,8 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Mani
 // setFileHeaders sets the default response headers for file name (a path
 // in the site tree) before it is served: Cache-Control, ETag, and the
 // headers that go with the gzip copy. e is the zero FileEntry when the
-// deployment has no manifest. Custom headers from a site's _headers file
-// (#6) should be applied after this, overriding these defaults.
+// deployment has no manifest. The site's _headers rules are applied after
+// this, overriding these defaults.
 func setFileHeaders(h http.Header, name string, e store.FileEntry, gzipped bool) {
 	h.Set("Cache-Control", cacheControl(name))
 	if e.Gzip {

@@ -47,7 +47,7 @@ body:
       label: How you run it
       options:
         - release binary
-        - Docker / compose
+        - container image
         - built from source
     validations:
       required: true

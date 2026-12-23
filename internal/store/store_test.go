@@ -367,3 +367,61 @@ func TestManifestMissingForOldDeployments(t *testing.T) {
 		t.Fatal("nil manifest has entries")
 	}
 }
+
+func TestDeployRejectsInvalidRules(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	good, err := st.Deploy("docs", pack(t, writeTree(t, map[string]string{"index.html": "v1"})), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, body := range map[string]string{
+		"_redirects": "/a /b 301\n/c /d 404\n",
+		"_headers":   "/*\n  X-A b\n",
+	} {
+		_, err := st.Deploy("docs", pack(t, writeTree(t, map[string]string{"index.html": "v2", file: body})), nil)
+		if err == nil || !strings.Contains(err.Error(), "deployment rejected: "+file+" line 2: ") {
+			t.Fatalf("%s: err = %v, want it rejected naming the file and line", file, err)
+		}
+		if id := currentID(t, st); id != good {
+			t.Fatalf("%s: current = %s, want %s still live", file, id, good)
+		}
+	}
+	deps, err := st.Deployments("docs")
+	if err != nil || len(deps) != 1 {
+		t.Fatalf("deployments = %v, %v; rejected deploys left behind", deps, err)
+	}
+	for _, dir := range []string{"deployments", "assets"} {
+		entries, _ := os.ReadDir(filepath.Join(st.Root, "sites/docs", dir))
+		if len(entries) != 1 {
+			t.Errorf("%s has %d entries, want 1", dir, len(entries))
+		}
+	}
+}
+
+func TestDeployStoresRules(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	deploy := func(files map[string]string) string {
+		t.Helper()
+		time.Sleep(2 * time.Millisecond) // IDs have millisecond resolution
+		id, err := st.Deploy("docs", pack(t, writeTree(t, files)), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	withRules := deploy(map[string]string{"index.html": "a", "_redirects": "/old /new 301\n", "_headers": "/*\n  X-A: b\n"})
+	without := deploy(map[string]string{"index.html": "b"})
+
+	dir := func(id string) string { return filepath.Join(st.Root, "sites/docs/deployments", id) }
+	if rs := st.Manifest(dir(without)).SiteRules(); rs != nil {
+		t.Errorf("deployment without rules files has rules %+v", rs)
+	}
+	// A fresh store reads the rules back from the manifest, compiled.
+	rs := (&Store{Root: st.Root}).Manifest(dir(withRules)).SiteRules()
+	if got, ok := rs.Redirect("/old", ""); !ok || got.Location != "/new" || got.Status != 301 {
+		t.Errorf("redirect = %+v, %v", got, ok)
+	}
+	if len(rs.Headers) != 1 || rs.Headers[0].Ops[0].Name != "X-A" {
+		t.Errorf("headers = %+v", rs.Headers)
+	}
+}

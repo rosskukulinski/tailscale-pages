@@ -8,10 +8,13 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/rosskukulinski/tspages/internal/rules"
 )
 
 // Deploy-time precompression and the per-deployment manifest.
@@ -19,7 +22,7 @@ import (
 // Each deployment's derived files live outside its site tree, so they can
 // never collide with (or be fetched as) uploaded files:
 //
-//	<root>/sites/<name>/assets/<id>/manifest.json   sha256 and gzip flag per file
+//	<root>/sites/<name>/assets/<id>/manifest.json   sha256 and gzip flag per file, parsed _headers and _redirects
 //	<root>/sites/<name>/assets/<id>/gzip/<path>     gzip copy of <path>
 //
 // Deployments made before this existed have no assets directory; they are
@@ -49,6 +52,9 @@ var CompressibleTypes = map[string]string{
 type Manifest struct {
 	Version int                  `json:"version"`
 	Files   map[string]FileEntry `json:"files"` // keyed by slash-separated path in the site tree
+	// Rules are the deployment's parsed _headers and _redirects, validated
+	// at deploy time. Nil when it has neither, or predates them.
+	Rules *rules.Rules `json:"rules,omitempty"`
 
 	dir string // assets directory of the deployment
 }
@@ -68,6 +74,15 @@ func (m *Manifest) File(name string) (FileEntry, bool) {
 	}
 	e, ok := m.Files[name]
 	return e, ok
+}
+
+// SiteRules returns the deployment's _headers and _redirects rules, or nil.
+// It is safe to call on a nil Manifest.
+func (m *Manifest) SiteRules() *rules.Rules {
+	if m == nil {
+		return nil
+	}
+	return m.Rules
 }
 
 // OpenGzip opens the gzip copy of name.
@@ -124,6 +139,11 @@ func readManifest(dir string) (*Manifest, error) {
 	}
 	if m.Version != manifestVersion {
 		return nil, fs.ErrNotExist
+	}
+	if err := m.Rules.Compile(); err != nil {
+		// Only a hand-edited manifest gets here: these were valid at deploy time.
+		log.Printf("%s: ignoring its _headers and _redirects: %v", dir, err)
+		m.Rules = nil
 	}
 	m.dir = dir
 	return &m, nil

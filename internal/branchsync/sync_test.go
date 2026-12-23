@@ -345,3 +345,19 @@ sites:
 		}
 	}
 }
+
+func TestInvalidRulesRejected(t *testing.T) {
+	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	gh.set(sha1, map[string]string{"index.html": "v1", "_redirects": "/a /b 999\n"})
+	w := &watcher{s: s, site: s.Sites[0]}
+	err := w.poll(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "deploying "+sha1[:7]+": deployment rejected: _redirects line 1: ") {
+		t.Fatalf("err = %v, want the rejection with file and line", err)
+	}
+	if w.etag != "" || len(*deployed) != 0 {
+		t.Fatal("rejected deploy recorded as done")
+	}
+	if _, err := s.Store.Current("docs"); err == nil {
+		t.Fatal("invalid _redirects went live")
+	}
+}
