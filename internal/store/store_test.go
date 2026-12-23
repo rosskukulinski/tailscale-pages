@@ -147,6 +147,41 @@ func TestExtractConfinesPaths(t *testing.T) {
 	}
 }
 
+func TestExtractRejectsBackslashPaths(t *testing.T) {
+	for _, name := range []string{`..\..\escape.html`, `a\b.html`} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			tw := tar.NewWriter(gz)
+			for _, h := range []*tar.Header{
+				{Name: "index.html", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg},
+				{Name: name, Mode: 0o644, Size: 1, Typeflag: tar.TypeReg},
+			} {
+				if err := tw.WriteHeader(h); err != nil {
+					t.Fatal(err)
+				}
+				tw.Write([]byte("x"))
+			}
+			tw.Close()
+			gz.Close()
+
+			root := t.TempDir()
+			st := &Store{Root: filepath.Join(root, "store")}
+			_, err := st.Deploy("docs", &buf, nil)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", name)) {
+				t.Fatalf("Deploy error = %v, want rejection naming %q", err, name)
+			}
+			if _, err := st.Current("docs"); err == nil {
+				t.Fatal("a rejected deploy went live")
+			}
+			entries, _ := os.ReadDir(root)
+			if len(entries) != 1 || entries[0].Name() != "store" {
+				t.Fatalf("files created outside the store root: %v", entries)
+			}
+		})
+	}
+}
+
 func TestExtractSizeLimit(t *testing.T) {
 	st := &Store{Root: t.TempDir(), MaxBytes: 10}
 	src := writeTree(t, map[string]string{"index.html": "this is more than ten bytes"})
