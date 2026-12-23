@@ -33,6 +33,8 @@ change what tspages builds against.
 - `internal/store`: on-disk deployments. Site trees are immutable once
   written; going live is only the `current` symlink swap.
 - `internal/server`: tsnet nodes, the control API, auth and static serving.
+- `internal/audit`: `<data>/audit.jsonl`, one line per successful deploy,
+  rollback or delete. Append-only, never pruned.
 - `cmd/tspages`: the CLI. `action.yml` + `scripts/action.sh`: the Action.
 
 ## Labels
