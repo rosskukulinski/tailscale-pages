@@ -180,13 +180,17 @@ examples/           sample site + workflow
 
 ## Roadmap
 
-- [ ] `tspages rollback <site> [id]` (deployments are already retained)
-- [ ] Per-site viewer ACLs (per-site tags, or `WhoIs` checks against a `view` capability)
+Tracked as [issues](https://github.com/rosskukulinski/tailscale-pages/issues).
+`agent-ready` issues are scoped and decided; `needs-decision` issues are
+waiting on a design call (see [AGENTS.md](AGENTS.md)).
+
 - [x] GitHub Action with PR previews
-- [ ] Mark GitHub deployments inactive when a preview is deleted
-- [ ] Deploy straight from a branch (server polls a `gh-pages`-style branch, no Actions needed)
-- [ ] Optional Funnel per site for public sharing
-- [ ] Custom headers / redirects file (`_headers`, `_redirects`)
-- [ ] Gzip/brotli and cache headers for hashed assets
-- [ ] Deploy history and audit log in the index UI
-- [ ] Concurrent node startup (today a new site's node start holds a server-wide lock)
+- [ ] `tspages rollback` (#1)
+- [ ] Per-site viewer access control (#2)
+- [ ] Mark GitHub deployments inactive when a preview is deleted (#3)
+- [ ] Deploy straight from a branch, no Actions needed (#4)
+- [ ] Optional Funnel per site for public sharing (#5)
+- [ ] Custom headers and redirects: `_headers`, `_redirects` (#6)
+- [ ] Compression and cache headers (#7)
+- [ ] Deploy history and audit log in the index UI (#8)
+- [ ] Concurrent node startup (#9)
