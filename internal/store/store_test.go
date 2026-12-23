@@ -4,10 +4,15 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +72,10 @@ func TestDeployRoundTripAndPrune(t *testing.T) {
 	deps, _ := os.ReadDir(filepath.Join(st.Root, "sites/docs/deployments"))
 	if len(deps) != 2 {
 		t.Fatalf("kept %d deployments, want 2", len(deps))
+	}
+	assets, _ := os.ReadDir(filepath.Join(st.Root, "sites/docs/assets"))
+	if len(assets) != 2 || assets[1].Name() != ids[2] {
+		t.Fatalf("kept assets %v, want those of the 2 kept deployments", assets)
 	}
 
 	sites, err := st.Sites()
@@ -276,5 +285,85 @@ func TestRollbackSingleDeployment(t *testing.T) {
 	}
 	if cur := currentID(t, st); cur != ids[0] {
 		t.Fatalf("current changed to %s", cur)
+	}
+}
+
+func TestDeployManifestAndGzip(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	big := strings.Repeat("body { color: red; }\n", 100) // compressible, > 1 KiB
+	random := make([]byte, 4096)                         // incompressible
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	src := writeTree(t, map[string]string{
+		"index.html":    "hi",
+		"css/site.css":  big,
+		"data.json":     string(random),
+		"photo.png":     big, // not a text type
+		"gzip/site.css": "an uploaded file named like an internal one",
+	})
+	id, err := st.Deploy("docs", pack(t, src), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := st.Current("docs")
+	m := st.Manifest(cur)
+	if m == nil {
+		t.Fatal("no manifest")
+	}
+	if len(m.Files) != 5 {
+		t.Fatalf("manifest has %d files, want 5: %v", len(m.Files), m.Files)
+	}
+	sum := sha256.Sum256([]byte(big))
+	e, ok := m.File("css/site.css")
+	if !ok || e.SHA256 != hex.EncodeToString(sum[:]) || e.Size != int64(len(big)) || !e.Gzip {
+		t.Fatalf("css/site.css entry = %+v, %v", e, ok)
+	}
+	for _, name := range []string{"index.html", "data.json", "photo.png", "gzip/site.css"} {
+		if e, _ := m.File(name); e.Gzip || e.SHA256 == "" {
+			t.Errorf("%s entry = %+v, want hash and no gzip", name, e)
+		}
+	}
+
+	f, err := m.OpenGzip("css/site.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(zr); string(b) != big {
+		t.Fatal("gzip copy doesn't decompress to the original")
+	}
+	if _, err := m.OpenGzip("data.json"); err == nil {
+		t.Fatal("kept a gzip copy that is larger than the original")
+	}
+	// The site tree holds only uploaded files.
+	if b, _ := os.ReadFile(filepath.Join(cur, "gzip/site.css")); !strings.HasPrefix(string(b), "an uploaded") {
+		t.Fatalf("uploaded gzip/site.css = %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(st.Root, "sites/docs/assets", id, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManifestMissingForOldDeployments(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	id, err := st.Deploy("docs", pack(t, writeTree(t, map[string]string{"index.html": "hi"})), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(st.Root, "sites/docs/assets", id)); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := st.Current("docs")
+	m := st.Manifest(cur)
+	if m != nil {
+		t.Fatalf("manifest = %+v, want nil", m)
+	}
+	if _, ok := m.File("index.html"); ok {
+		t.Fatal("nil manifest has entries")
 	}
 }

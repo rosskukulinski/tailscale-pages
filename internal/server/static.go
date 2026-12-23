@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/rosskukulinski/tailscale-pages/internal/store"
@@ -26,11 +28,13 @@ func siteHandler(st *store.Store, name string) http.Handler {
 			http.Error(w, "site not deployed", http.StatusNotFound)
 			return
 		}
-		serveStatic(w, r, os.DirFS(root))
+		serveStatic(w, r, os.DirFS(root), st.Manifest(root))
 	})
 }
 
-func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
+// serveStatic serves fsys. m describes its files and may be nil, for
+// deployments made before manifests existed.
+func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest) {
 	p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if p == "" {
 		p = "."
@@ -49,7 +53,7 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 	}
 
 	for _, cand := range []string{p, p + ".html"} {
-		if serveFile(w, r, fsys, cand) {
+		if serveFile(w, r, fsys, m, cand) {
 			return
 		}
 	}
@@ -67,7 +71,8 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
 }
 
 // serveFile serves name if it is a regular file, reporting whether it did.
-func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) bool {
+// It serves the gzip copy when there is one and the client accepts gzip.
+func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest, name string) bool {
 	f, err := fsys.Open(name)
 	if err != nil {
 		return false
@@ -82,6 +87,92 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return true
 	}
+
+	e, _ := m.File(name)
+	gzipped := false
+	// Range requests get the identity file: byte ranges of the gzip copy
+	// aren't what the client asked for.
+	if e.Gzip && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if gf, err := m.OpenGzip(name); err == nil {
+			defer gf.Close()
+			if grs, ok := gf.(io.ReadSeeker); ok {
+				rs, gzipped = grs, true
+			}
+		}
+	}
+	setFileHeaders(w.Header(), name, e, gzipped)
 	http.ServeContent(w, r, fi.Name(), fi.ModTime(), rs)
 	return true
+}
+
+// setFileHeaders sets the default response headers for file name (a path
+// in the site tree) before it is served: Cache-Control, ETag, and the
+// headers that go with the gzip copy. e is the zero FileEntry when the
+// deployment has no manifest. Custom headers from a site's _headers file
+// (#6) should be applied after this, overriding these defaults.
+func setFileHeaders(h http.Header, name string, e store.FileEntry, gzipped bool) {
+	h.Set("Cache-Control", cacheControl(name))
+	if e.Gzip {
+		h.Set("Vary", "Accept-Encoding")
+	}
+	if e.SHA256 == "" {
+		return
+	}
+	if gzipped {
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Type", store.CompressibleTypes[strings.ToLower(path.Ext(name))])
+		h.Set("ETag", `"`+e.SHA256+`-gzip"`)
+	} else {
+		h.Set("ETag", `"`+e.SHA256+`"`)
+	}
+}
+
+// hashedNameRE matches file names with a content hash before the extension,
+// as Vite (index-BxT3k9_a.js) and webpack ([name]-[contenthash].js) emit:
+// a dash, then 8 or more of [A-Za-z0-9_-], then one extension.
+var hashedNameRE = regexp.MustCompile(`^.+-([A-Za-z0-9_-]{8,})\.[A-Za-z0-9]+$`)
+
+// cacheControl returns the default Cache-Control for file name. HTML and
+// files without a content hash in their name are revalidated on every use
+// (cheap with an ETag); files with a hash are cached for a year.
+//
+// The hash must contain a digit, so names like my-long-filename.js or
+// Roboto-BoldItalic.woff2 aren't mistaken for hashed files. Hashes without
+// a digit (rare) just get no-cache, which is safe.
+func cacheControl(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	if ext == ".html" || ext == ".htm" {
+		return "no-cache"
+	}
+	sm := hashedNameRE.FindStringSubmatch(path.Base(name))
+	if sm == nil || !strings.ContainsAny(sm[1], "0123456789") {
+		return "no-cache"
+	}
+	return "public, max-age=31536000, immutable"
+}
+
+// acceptsGzip reports whether an Accept-Encoding header value allows gzip.
+func acceptsGzip(ae string) bool {
+	star := false
+	for _, part := range strings.Split(ae, ",") {
+		coding, params, _ := strings.Cut(part, ";")
+		coding = strings.ToLower(strings.TrimSpace(coding))
+		if coding != "gzip" && coding != "x-gzip" && coding != "*" {
+			continue
+		}
+		ok := true
+		for _, p := range strings.Split(params, ";") {
+			k, v, _ := strings.Cut(p, "=")
+			if strings.EqualFold(strings.TrimSpace(k), "q") {
+				q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+				ok = err == nil && q > 0
+			}
+		}
+		if coding == "*" {
+			star = ok
+			continue
+		}
+		return ok
+	}
+	return star
 }
