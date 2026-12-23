@@ -290,7 +290,9 @@ is left out). Lines starting with `#` are comments.
 - Placeholder values are percent-encoded when substituted, so they can't
   add a query string or fragment, and can't make a path destination
   protocol-relative (`//host`). Placeholders can't appear in a URL's host.
-- Limits: 2,100 rules, 1,000 bytes per line, 1 MiB per file.
+- Limits: 2,100 rules, 1,000 bytes per line, 1 MiB per file. Requests whose
+  path is longer than 4,096 bytes (after decoding) get `414 URI Too Long`
+  before any rule runs.
 
 `_headers` has a path pattern on its own line, followed by indented header
 lines:
