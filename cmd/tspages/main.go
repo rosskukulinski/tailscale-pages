@@ -134,6 +134,7 @@ func serveCmd(ctx context.Context, args []string) error {
 	requireView := fs.Bool("require-view-grant", requireViewDefault, "serve a site only to callers with a matching \"view\" grant of -capability; others get 403")
 	keep := fs.Int("keep", 3, "deployments to retain per site")
 	maxUpload := fs.Int64("max-upload-mb", 512, "max compressed upload size in MiB")
+	maxFiles := fs.Int("max-files", 100_000, "max files plus directories in one deployment")
 	verbose := fs.Bool("verbose", false, "log tsnet internals")
 	sitesConfig := fs.String("sites-config", env("TSPAGES_SITES_CONFIG", ""), "sites.yaml mapping sites to GitHub branches to deploy from (optional)")
 	pollInterval := fs.Duration("poll-interval", 60*time.Second, "how often to check branches in -sites-config")
@@ -147,7 +148,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		}
 	}
 
-	st := &store.Store{Root: *dataDir, Keep: *keep}
+	st := &store.Store{Root: *dataDir, Keep: *keep, MaxFiles: *maxFiles}
 	var branchSync func(context.Context, func(string, string, *store.Meta))
 	if *sitesConfig != "" {
 		sites, err := branchsync.LoadConfig(*sitesConfig)

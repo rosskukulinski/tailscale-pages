@@ -190,6 +190,114 @@ func TestExtractSizeLimit(t *testing.T) {
 	}
 }
 
+// tarEntry is one entry for rawTarGz. body, if set, is written as the
+// entry's content; size overrides len(body) with that many zero bytes.
+type tarEntry struct {
+	name     string
+	typeflag byte
+	body     string
+	size     int64
+}
+
+func rawTarGz(t *testing.T, entries []tarEntry) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		size := int64(len(e.body))
+		if e.size > 0 {
+			size = e.size
+		}
+		if e.typeflag == tar.TypeDir {
+			size = 0
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Typeflag: e.typeflag, Mode: 0o644, Size: size}); err != nil {
+			t.Fatal(err)
+		}
+		if e.size > 0 {
+			if _, err := io.CopyN(tw, zeros{}, size); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := io.WriteString(tw, e.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+// assertNothingDeployed checks a rejected deploy left no live site and no
+// .incoming-* directory behind.
+func assertNothingDeployed(t *testing.T, st *Store) {
+	t.Helper()
+	if _, err := st.Current("docs"); err != ErrNotFound {
+		t.Fatalf("Current = %v, want ErrNotFound", err)
+	}
+	for _, sub := range []string{"deployments", "assets"} {
+		entries, err := os.ReadDir(filepath.Join(st.Root, "sites/docs", sub))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("%s holds %v after a rejected deploy", sub, entries)
+		}
+	}
+}
+
+func TestExtractFileCountLimit(t *testing.T) {
+	const maxFiles = 50
+	for _, tc := range []struct {
+		name     string
+		typeflag byte
+	}{{"files", tar.TypeReg}, {"dirs", tar.TypeDir}} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := []tarEntry{{name: "index.html", typeflag: tar.TypeReg, body: "hi"}}
+			for i := range maxFiles {
+				entries = append(entries, tarEntry{name: fmt.Sprintf("e%d", i), typeflag: tc.typeflag})
+			}
+			st := &Store{Root: t.TempDir(), MaxBytes: 1 << 20, MaxFiles: maxFiles}
+			_, err := st.Deploy("docs", rawTarGz(t, entries), nil)
+			if err == nil || !strings.Contains(err.Error(), "exceeds 50 files") {
+				t.Fatalf("Deploy = %v, want file count error", err)
+			}
+			assertNothingDeployed(t, st)
+
+			// Exactly MaxFiles entries is fine.
+			if _, err := st.Deploy("docs", rawTarGz(t, entries[:maxFiles]), nil); err != nil {
+				t.Fatalf("Deploy of %d entries: %v", maxFiles, err)
+			}
+		})
+	}
+}
+
+// An entry that extract skips (unknown typeflag) is still inflated by the
+// tar reader, so the stream itself must be bounded.
+func TestExtractBoundsSkippedEntries(t *testing.T) {
+	st := &Store{Root: t.TempDir(), MaxBytes: 1 << 20, MaxFiles: 10}
+	bomb := rawTarGz(t, []tarEntry{
+		{name: "index.html", typeflag: tar.TypeReg, body: "hi"},
+		{name: "bomb", typeflag: 'Z', size: 64 << 20},
+	})
+	if bomb.Len() > 1<<20 {
+		t.Fatalf("bomb is %d bytes compressed; want a small upload", bomb.Len())
+	}
+	_, err := st.Deploy("docs", bomb, nil)
+	if err == nil || err.Error() != fmt.Sprintf("deployment exceeds %d bytes", 1<<20) {
+		t.Fatalf("Deploy = %v, want byte limit error", err)
+	}
+	assertNothingDeployed(t, st)
+}
+
 func TestValidName(t *testing.T) {
 	for name, want := range map[string]bool{
 		"docs": true, "my-site": true, "a1": true,
