@@ -190,17 +190,141 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	link := filepath.Join(s.siteDir(name), currentLink)
-	tmpLink := link + ".tmp"
-	_ = os.Remove(tmpLink)
-	if err := os.Symlink(filepath.Join("deployments", id), tmpLink); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpLink, link); err != nil {
+	if err := s.setCurrent(name, id); err != nil {
 		return "", err
 	}
 	s.prune(depDir, id)
 	return id, nil
+}
+
+// setCurrent atomically points the site's current symlink at deployment id.
+// Caller holds s.mu.
+func (s *Store) setCurrent(name, id string) error {
+	link := filepath.Join(s.siteDir(name), currentLink)
+	tmpLink := link + ".tmp"
+	_ = os.Remove(tmpLink)
+	if err := os.Symlink(filepath.Join("deployments", id), tmpLink); err != nil {
+		return err
+	}
+	return os.Rename(tmpLink, link)
+}
+
+// Deployment is one retained deployment of a site.
+type Deployment struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	Current   bool      `json:"current"`
+	Meta      *Meta     `json:"meta,omitempty"`
+}
+
+// ErrDeploymentNotFound is returned by Rollback for an ID that is not a
+// retained deployment of the site.
+var ErrDeploymentNotFound = errors.New("deployment not found")
+
+// ErrNoPrevious is returned by Rollback without an ID when no retained
+// deployment is older than the current one.
+var ErrNoPrevious = errors.New("no older deployment to roll back to")
+
+// Deployments lists the site's retained deployments, newest first. It
+// returns ErrNotFound if the site has none.
+func (s *Store) Deployments(name string) ([]Deployment, error) {
+	if !ValidName(name) {
+		return nil, ErrNotFound
+	}
+	return s.deployments(name)
+}
+
+func (s *Store) deployments(name string) ([]Deployment, error) {
+	depDir := filepath.Join(s.siteDir(name), "deployments")
+	entries, err := os.ReadDir(depDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var current string
+	if target, err := os.Readlink(filepath.Join(s.siteDir(name), currentLink)); err == nil {
+		current = filepath.Base(target)
+	}
+	var out []Deployment
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		id := e.Name()
+		out = append(out, Deployment{
+			ID:        id,
+			CreatedAt: deploymentTime(filepath.Join(depDir, id), id),
+			Current:   id == current,
+			Meta:      readMeta(filepath.Join(depDir, id+".json")),
+		})
+	}
+	if len(out) == 0 {
+		return nil, ErrNotFound
+	}
+	// IDs start with a UTC timestamp, so they sort by age.
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+// deploymentTime is the creation time encoded in the ID, falling back to
+// the directory's modification time.
+func deploymentTime(dir, id string) time.Time {
+	const layout = "20060102-150405.000"
+	if len(id) >= len(layout) {
+		if t, err := time.Parse(layout, id[:len(layout)]); err == nil {
+			return t
+		}
+	}
+	if fi, err := os.Stat(dir); err == nil {
+		return fi.ModTime().UTC()
+	}
+	return time.Time{}
+}
+
+// Rollback makes the retained deployment id of site name live again and
+// returns its ID. An empty id selects the newest deployment older than the
+// current one. Rollback neither prunes nor creates a deployment.
+func (s *Store) Rollback(name, id string) (string, error) {
+	if !ValidName(name) {
+		return "", ErrNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	deps, err := s.deployments(name)
+	if err != nil {
+		return "", err
+	}
+	target := ""
+	if id == "" {
+		// deps is newest first: take the first one after current.
+		seenCurrent := false
+		for _, d := range deps {
+			if seenCurrent {
+				target = d.ID
+				break
+			}
+			seenCurrent = d.Current
+		}
+		if target == "" {
+			return "", ErrNoPrevious
+		}
+	} else {
+		for _, d := range deps {
+			if d.ID == id {
+				target = d.ID
+				break
+			}
+		}
+		if target == "" {
+			return "", fmt.Errorf("%w: %q", ErrDeploymentNotFound, id)
+		}
+	}
+	if err := s.setCurrent(name, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // Delete removes a site and all its deployments.

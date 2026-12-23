@@ -2,6 +2,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/rosskukulinski/tailscale-pages/internal/archive"
+	"github.com/rosskukulinski/tailscale-pages/internal/store"
 )
 
 // DeployResult is the control plane's response to a deploy.
@@ -107,6 +109,35 @@ func List(ctx context.Context, server string) ([]Site, error) {
 	}
 	var out []Site
 	return out, do(req, &out)
+}
+
+// Deployments returns the site's retained deployments, newest first.
+func Deployments(ctx context.Context, server, site string) ([]store.Deployment, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(server, "api/sites", site, "deployments"), nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Deployment
+	return out, do(req, &out)
+}
+
+// Rollback makes the retained deployment id of site live again. An empty id
+// selects the deployment before the current one.
+func Rollback(ctx context.Context, server, site, id string) (*DeployResult, error) {
+	body, err := json.Marshal(map[string]string{"deployment": id})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(server, "api/sites", site, "rollback"), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var out DeployResult
+	if err := do(req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func endpoint(server string, parts ...string) string {

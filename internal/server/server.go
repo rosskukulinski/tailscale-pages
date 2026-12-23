@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -199,6 +200,8 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("GET /api/sites", s.handleList)
 	mux.HandleFunc("GET /api/whoami", s.handleWhoami)
 	mux.HandleFunc("POST /api/sites/{name}/deploy", s.handleDeploy)
+	mux.HandleFunc("GET /api/sites/{name}/deployments", s.handleDeployments)
+	mux.HandleFunc("POST /api/sites/{name}/rollback", s.handleRollback)
 	mux.HandleFunc("DELETE /api/sites/{name}", s.handleDelete)
 	return mux
 }
@@ -302,6 +305,61 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	resp := deployResponse{Site: name, Deployment: id}
 	if n, err := s.ensureSite(name); err != nil {
 		resp.Warning = "deployed, but the site's tailnet node failed to start: " + err.Error()
+	} else {
+		resp.URL = "https://" + n.fqdn
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request) {
+	deps, err := s.cfg.Store.Deployments(r.PathValue("name"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, err)
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, deps)
+}
+
+type rollbackRequest struct {
+	Deployment string `json:"deployment"`
+}
+
+func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !s.validSiteName(name) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid site name %q", name))
+		return
+	}
+	who, err := s.authorize(r, name)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err)
+		return
+	}
+	var req rollbackRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("parsing request body: %w", err))
+		return
+	}
+	id, err := s.cfg.Store.Rollback(name, req.Deployment)
+	switch {
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrDeploymentNotFound):
+		writeError(w, http.StatusNotFound, err)
+		return
+	case errors.Is(err, store.ErrNoPrevious):
+		writeError(w, http.StatusConflict, err)
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	log.Printf("rollback site=%s deployment=%s by=%s", name, id, who)
+
+	resp := deployResponse{Site: name, Deployment: id}
+	if n, err := s.ensureSite(name); err != nil {
+		resp.Warning = "rolled back, but the site's tailnet node failed to start: " + err.Error()
 	} else {
 		resp.URL = "https://" + n.fqdn
 	}

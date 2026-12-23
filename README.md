@@ -100,7 +100,14 @@ tspages deploy ./examples/hello              # site name defaults to dir name
 tspages deploy -site docs ./dist
 tspages list
 tspages delete docs                          # also removes the docs node from the tailnet
+tspages deployments docs                     # retained deployments, newest first; * marks the live one
+tspages rollback docs                        # make the deployment before the live one live again
+tspages rollback docs 20250102-150405.000-abc123   # or a specific retained deployment
 ```
+
+The server keeps the last `-keep` deployments of each site (default 3).
+Rollback only moves the live pointer: it neither prunes nor creates a
+deployment, and the next deploy prunes by age as usual.
 
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.
@@ -173,12 +180,14 @@ toolchain or binary download. It runs on Linux and macOS runners.
 | GET    | `/api/sites`                 | tailnet| JSON list                |
 | GET    | `/api/whoami`                | tailnet| caller identity + grants |
 | POST   | `/api/sites/{name}/deploy`   | deploy | `application/gzip` tarball; `index.html` required at root. Optional headers `X-Tspages-Source-Url`, `-Commit`, `-Ref`, `-Run-Url` |
+| GET    | `/api/sites/{name}/deployments` | tailnet | JSON list of retained deployments, newest first (`id`, `created_at`, `current`, `meta`) |
+| POST   | `/api/sites/{name}/rollback` | deploy | optional JSON `{"deployment": "<id>"}`; default is the deployment before the current one. 404 for an unknown ID, 409 if there is no older deployment |
 | DELETE | `/api/sites/{name}`          | deploy | 204                      |
 
 ## Layout
 
 ```
-cmd/tspages/        CLI: serve, deploy, list, delete
+cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback
 internal/server/    tsnet nodes, control API, auth, static file serving
 internal/store/     on-disk deployments, safe tar extraction, atomic swap, pruning
 internal/archive/   directory → .tar.gz (client side)
