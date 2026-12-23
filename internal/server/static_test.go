@@ -94,7 +94,7 @@ func TestServeGzipAndETag(t *testing.T) {
 		"assets/index-B1x_3kL9.js": js,
 		"small.txt":                "tiny",
 	})
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 	sum := sha256.Sum256([]byte(js))
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`
 	gzETag := `"` + hex.EncodeToString(sum[:]) + `-gzip"`
@@ -170,7 +170,7 @@ func TestServeDeploymentWithoutManifest(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(st.Root, "sites/docs/assets", id)); err != nil {
 		t.Fatal(err)
 	}
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 	rec := serveGet(h, "/app-1a2b3c4d.js", "Accept-Encoding", "gzip")
 	if rec.Code != 200 || rec.Body.String() != js {
 		t.Fatalf("code %d", rec.Code)
@@ -194,7 +194,7 @@ func TestServeAfterRollback(t *testing.T) {
 	two := strings.Repeat("version two\n", 200)
 	v1 := deployFiles(t, st, map[string]string{"index.html": one})
 	deployFiles(t, st, map[string]string{"index.html": two})
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 	etag := func(body string) string {
 		sum := sha256.Sum256([]byte(body))
 		return `"` + hex.EncodeToString(sum[:]) + `-gzip"`
@@ -300,7 +300,7 @@ func TestServeRedirectsAndHeaders(t *testing.T) {
   X-Missing: yes
 `,
 	})
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 
 	// Redirects run before files, and carry no _headers.
 	rec := serveGet(h, "/old?x=1")
@@ -374,7 +374,7 @@ func TestServeHeadersUnsetETag(t *testing.T) {
 		"page.html":  "page",
 		"_headers":   "/page\n  Cache-Control: no-store\n  ! ETag\n",
 	})
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 	rec := serveGet(h, "/page")
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("ETag") != "" {
 		t.Errorf("/page: %d %v", rec.Code, rec.Header())
@@ -391,7 +391,7 @@ func TestServeRulesFollowCurrentDeployment(t *testing.T) {
 	st := &store.Store{Root: t.TempDir()}
 	v1 := deployFiles(t, st, map[string]string{"index.html": "v1", "_redirects": "/a /one\n"})
 	v2 := deployFiles(t, st, map[string]string{"index.html": "v2", "_redirects": "/a /two\n"})
-	h := siteHandler(st, "docs")
+	h := siteHandler(st, "docs", nil)
 	if rec := serveGet(h, "/a"); rec.Header().Get("Location") != "/two" {
 		t.Fatalf("v2: Location %q", rec.Header().Get("Location"))
 	}
@@ -423,7 +423,7 @@ func TestServeRulesFollowCurrentDeployment(t *testing.T) {
 	if err := os.WriteFile(mf, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h = siteHandler(&store.Store{Root: st.Root}, "docs") // fresh manifest cache
+	h = siteHandler(&store.Store{Root: st.Root}, "docs", nil) // fresh manifest cache
 	if rec := serveGet(h, "/a"); rec.Code != 404 {
 		t.Errorf("old deployment: /a %d, want 404 (no rules)", rec.Code)
 	}

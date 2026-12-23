@@ -36,7 +36,8 @@ https://docs.tailnet-name.ts.net
   3 deployments are kept by default, for future rollbacks.
 - **Identity-based auth.** There are no tokens. The control plane calls
   `WhoIs` on every request and checks for a grant capability (or a bootstrap
-  allowlist).
+  allowlist). With `-require-view-grant`, site nodes do the same for viewers
+  ([below](#restricting-who-can-view-a-site)).
 - **Pages semantics.** `/foo/` serves `foo/index.html`, `/foo` serves `foo.html`,
   `404.html` is the custom not-found page, and `http://` redirects to `https://`.
   `_headers` and `_redirects` files set headers and redirects
@@ -95,6 +96,80 @@ https://docs.tailnet-name.ts.net
 Before the grant exists, you can bootstrap with
 `TSPAGES_ALLOW_USERS=you@example.com`. Use `curl https://pages.<tailnet>.ts.net/api/whoami`
 to see what the server thinks you are.
+
+### Restricting who can view a site
+
+By default, anyone the policy lets reach `tag:pages` on 443 can read every
+site. There are two ways to narrow that, and they combine.
+
+**View grants (`-require-view-grant`).** Start the server with
+`-require-view-grant` (or `TSPAGES_REQUIRE_VIEW_GRANT=true`). Each site
+node then calls `WhoIs` on the caller and serves the site only if a grant
+of the tspages capability lists the site under `view`, with the same names
+and globs as `deploy`. Everyone else gets a bare `403` with none of the
+site's content or headers.
+
+```jsonc
+"grants": [
+  // Network access is still needed to reach the sites at all.
+  {"src": ["autogroup:member"], "dst": ["tag:pages"], "ip": ["tcp:80", "tcp:443"]},
+  // Everyone can view the docs; only the platform group sees internal-*.
+  {
+    "src": ["autogroup:member"],
+    "dst": ["tag:pages"],
+    "app": {"github.com/rosskukulinski/tspages": [{"view": ["docs"]}]},
+  },
+  {
+    "src": ["group:platform"],
+    "dst": ["tag:pages"],
+    "app": {"github.com/rosskukulinski/tspages": [{"view": ["internal-*"]}]},
+  },
+],
+```
+
+- `deploy` does not imply `view`. Grant both to people who need both.
+- It needs nothing per site: one tag, and new sites (PR previews too) are
+  covered by globs as soon as they're deployed. A site no grant matches is
+  closed to everyone.
+- Callers without a grant can still reach the node and see that it exists;
+  they just get a 403.
+- Each site node caches a caller's result for 30 seconds (5 for a denial),
+  so a policy change takes up to that long to apply to someone who just
+  loaded the site.
+- The control plane (`https://pages...`) isn't affected: its index,
+  `/sites/{name}` history pages, `/api/sites` and `/api/audit` still list
+  every site's name and deploy metadata to anyone who can reach it.
+
+**Per-site tags (network level, stronger).** Tailscale itself can keep
+traffic from reaching a site: give the site's node its own tag and grant
+network access per tag. Callers without the grant can't connect to the
+node or see it in their device list, and nothing reaches tspages at all.
+tspages registers every node with its auth key's tag (`tag:pages`), so you
+retag a site's device yourself after its first deploy (admin console →
+Machines → the site → Edit ACL tags, or the `POST /api/v2/device/{id}/tags`
+API):
+
+```jsonc
+"tagOwners": {
+  "tag:pages":          ["autogroup:admin"],
+  "tag:pages-internal": ["autogroup:admin"],
+},
+"grants": [
+  // Sites still tagged tag:pages, and the control plane: everyone.
+  {"src": ["autogroup:member"], "dst": ["tag:pages"], "ip": ["tcp:80", "tcp:443"]},
+  // Sites retagged tag:pages-internal: the platform group only.
+  {"src": ["group:platform"], "dst": ["tag:pages-internal"], "ip": ["tcp:80", "tcp:443"]},
+],
+```
+
+The cost is operational: every restricted site needs a policy tag and a
+manual retag, and a site starts out as `tag:pages`, open to everyone,
+until you retag it. That includes each new PR preview and a site that is
+deleted and deployed again (it registers as a new device). A site that
+loses its node state in the data directory comes back as a new device too.
+For sites that appear automatically, prefer view grants, or use both: view
+grants for every site, plus a separate tag for the few that must be
+invisible at the network level.
 
 ## Install
 
@@ -387,7 +462,7 @@ waiting on a design call (see [AGENTS.md](AGENTS.md)).
 
 - [x] GitHub Action with PR previews
 - [x] `tspages rollback` ([#1](https://github.com/rosskukulinski/tspages/issues/1))
-- [ ] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tspages/issues/2))
+- [x] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tspages/issues/2))
 - [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tspages/issues/3))
 - [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tspages/issues/4))
 - [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tspages/issues/5))

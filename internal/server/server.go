@@ -40,6 +40,10 @@ type Config struct {
 	MaxUpload   int64    // max compressed upload size
 	Verbose     bool     // include tsnet backend logs
 
+	// RequireViewGrant makes site nodes serve only callers with a "view"
+	// grant of Capability matching the site; others get 403.
+	RequireViewGrant bool
+
 	// BranchSync, if set, runs once the control plane is up and must return
 	// when ctx is done. It calls deployed after deploying a site, which
 	// records it in the audit log and starts the site's node as an API
@@ -74,7 +78,9 @@ func New(cfg Config) *Server {
 // ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
 	s.ctx = ctx
-	ctrl, err := s.startNode(ctx, s.cfg.ControlHost, s.controlHandler())
+	ctrl, err := s.startNode(ctx, s.cfg.ControlHost, func(*tsnet.Server) (http.Handler, error) {
+		return s.controlHandler(), nil
+	})
 	if err != nil {
 		return err
 	}
@@ -113,7 +119,9 @@ func (s *Server) Run(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) startNode(ctx context.Context, hostname string, h http.Handler) (*node, error) {
+// startNode brings up a tsnet node and serves the handler mkHandler
+// returns for it.
+func (s *Server) startNode(ctx context.Context, hostname string, mkHandler func(*tsnet.Server) (http.Handler, error)) (*node, error) {
 	logf := func(string, ...any) {}
 	if s.cfg.Verbose {
 		logf = func(format string, args ...any) { log.Printf("["+hostname+"] "+format, args...) }
@@ -135,6 +143,11 @@ func (s *Server) startNode(ctx context.Context, hostname string, h http.Handler)
 		return nil, fmt.Errorf("%s: no cert domains; enable MagicDNS and HTTPS certificates for the tailnet", hostname)
 	}
 	n := &node{hostname: hostname, fqdn: doms[0], ts: ts}
+	h, err := mkHandler(ts)
+	if err != nil {
+		ts.Close()
+		return nil, err
+	}
 
 	tlsLn, err := ts.ListenTLS("tcp", ":443")
 	if err != nil {
@@ -180,12 +193,30 @@ func (s *Server) ensureSite(name string) (*node, error) {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)
 	defer cancel()
-	n, err := s.startNode(ctx, s.cfg.SitePrefix+name, siteHandler(s.cfg.Store, name))
+	n, err := s.startNode(ctx, s.cfg.SitePrefix+name, func(ts *tsnet.Server) (http.Handler, error) {
+		return s.siteNodeHandler(ts, name)
+	})
 	if err != nil {
 		return nil, err
 	}
 	s.sites[name] = n
 	return n, nil
+}
+
+// siteNodeHandler is the handler for site name's node ts. With
+// RequireViewGrant, the node checks each caller's view grant with its own
+// WhoIs, so the grant's dst is the site node.
+func (s *Server) siteNodeHandler(ts *tsnet.Server, name string) (http.Handler, error) {
+	// A site that is public by decision (Funnel, #5) would skip the view
+	// check here: it has no tailnet identity to check.
+	if !s.cfg.RequireViewGrant {
+		return siteHandler(s.cfg.Store, name, nil), nil
+	}
+	lc, err := ts.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	return siteHandler(s.cfg.Store, name, newViewGate(name, s.cfg.Capability, lc.WhoIs)), nil
 }
 
 // siteDeployed brings up the node for a site deployed outside the API.
@@ -428,11 +459,19 @@ func (s *Server) validSiteName(name string) bool {
 // --- auth ---
 
 // capRule is the value of the tspages capability in a tailnet grant.
-// Entries are site names or path.Match globs:
+// Entries are site names or path.Match globs. "deploy" allows deploys,
+// rollbacks and deletes; "view" allows reading the site when the server
+// runs with -require-view-grant:
 //
-//	"app": {"<capability>": [{"deploy": ["docs", "docs-pr-*"]}]}
+//	"app": {"<capability>": [{"deploy": ["docs", "docs-pr-*"], "view": ["*"]}]}
 type capRule struct {
 	Deploy []string `json:"deploy"`
+	View   []string `json:"view"`
+}
+
+// capRules parses the grants of capability in a WhoIs CapMap.
+func capRules(cm tailcfg.PeerCapMap, capability string) ([]capRule, error) {
+	return tailcfg.UnmarshalCapJSON[capRule](cm, tailcfg.PeerCapability(capability))
 }
 
 type identity struct {
@@ -459,7 +498,7 @@ func (s *Server) identify(r *http.Request) (*identity, error) {
 	if who.UserProfile != nil && !id.Tagged {
 		id.Login = who.UserProfile.LoginName
 	}
-	id.Rules, err = tailcfg.UnmarshalCapJSON[capRule](who.CapMap, tailcfg.PeerCapability(s.cfg.Capability))
+	id.Rules, err = capRules(who.CapMap, s.cfg.Capability)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s grant: %w", s.cfg.Capability, err)
 	}
