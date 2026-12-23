@@ -594,6 +594,11 @@ public repos) or raise `-poll-interval`.
 | POST   | `/api/sites/{name}/publish`  | public | serve the site on Funnel too; `{"site","public":true,"url"}`. 409 if Funnel can't be enabled (for example, no `funnel` node attribute) |
 | POST   | `/api/sites/{name}/unpublish`| public | back to tailnet-only; `{"site","public":false,"url"}` |
 
+State-changing requests (anything but `GET`, `HEAD` or `OPTIONS`) made by a
+web page on another origin, including another site on the tailnet, get 403;
+the CLI, the Action and `curl` send no `Origin` or `Sec-Fetch-Site` header
+and aren't affected.
+
 ### Audit log
 
 Every successful deploy (through the API or branch sync), rollback,
