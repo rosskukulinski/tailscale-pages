@@ -246,6 +246,11 @@ The server keeps the last `-keep` deployments of each site (default 3).
 Rollback only moves the live pointer: it neither prunes nor creates a
 deployment, and the next deploy prunes by age as usual.
 
+An upload is at most `-max-upload-mb` MiB compressed (default 512). Once
+extracted, one deployment may hold at most `-max-files` entries, files plus
+directories (default 100,000), and 1 GiB of file contents. A deploy past
+either limit is rejected and nothing goes live.
+
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.
 

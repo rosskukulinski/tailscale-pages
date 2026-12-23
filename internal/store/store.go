@@ -49,6 +49,7 @@ type Store struct {
 	Root     string
 	Keep     int   // deployments retained per site (including current); default 3
 	MaxBytes int64 // max extracted size of one deployment; default 1 GiB
+	MaxFiles int   // max entries (files plus directories) in one deployment; default 100,000
 
 	// mu serializes issuing deployment IDs, renaming deployments into
 	// place, symlink swaps and pruning. Holding it from ID to prune means
@@ -123,6 +124,13 @@ func (s *Store) maxBytes() int64 {
 		return 1 << 30
 	}
 	return s.MaxBytes
+}
+
+func (s *Store) maxFiles() int {
+	if s.MaxFiles <= 0 {
+		return 100_000
+	}
+	return s.MaxFiles
 }
 
 // Current returns the directory holding the site's live deployment.
@@ -205,7 +213,7 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 	if err := os.Chmod(tmpAssets, 0o755); err != nil {
 		return "", err
 	}
-	m, err := extract(tmp, filepath.Join(tmpAssets, "gzip"), r, s.maxBytes())
+	m, err := extract(tmp, filepath.Join(tmpAssets, "gzip"), r, s.maxBytes(), s.maxFiles())
 	if err != nil {
 		return "", err
 	}
@@ -478,21 +486,37 @@ func newID() string {
 	return time.Now().UTC().Format("20060102-150405.000") + "-" + hex.EncodeToString(b)
 }
 
+// Tar overhead allowed per permitted entry when bounding the inflated
+// stream: its header, padding and any PAX or GNU long-name records.
+const entryOverhead = 2 << 10
+
 // extract unpacks a .tar.gz into dst. Only regular files and directories are
 // written; symlinks, hardlinks and devices are ignored. Paths are confined
 // to dst. Gzip copies of compressible files go under gzDst, and the
 // returned manifest describes every file.
-func extract(dst, gzDst string, r io.Reader, max int64) (*Manifest, error) {
+//
+// The deployment may hold at most maxFiles entries (files plus directories)
+// and max bytes of regular files. The inflated stream is bounded too, at max
+// plus entryOverhead per permitted entry, so entries that are skipped rather
+// than written can't inflate without limit.
+func extract(dst, gzDst string, r io.Reader, max int64, maxFiles int) (*Manifest, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("not a gzip stream: %w", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	// The extra 1 KiB is the end-of-archive marker.
+	lr := &limitReader{r: gz, n: max + int64(maxFiles)*entryOverhead + 1<<10}
+	tooBig := fmt.Errorf("deployment exceeds %d bytes", max)
+	tr := tar.NewReader(lr)
 	m := &Manifest{Version: manifestVersion, Files: map[string]FileEntry{}}
 	var total int64
+	entries := 0
 	for {
 		h, err := tr.Next()
+		if lr.exceeded {
+			return nil, tooBig
+		}
 		if err == io.EOF {
 			return m, nil
 		}
@@ -511,6 +535,11 @@ func extract(dst, gzDst string, r io.Reader, max int64) (*Manifest, error) {
 			return nil, fmt.Errorf("archive entry %q: unsafe path", h.Name)
 		}
 		target := filepath.Join(dst, filepath.FromSlash(rel))
+		if h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg {
+			if entries++; entries > maxFiles {
+				return nil, fmt.Errorf("deployment exceeds %d files", maxFiles)
+			}
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0o755); err != nil {
@@ -519,16 +548,43 @@ func extract(dst, gzDst string, r io.Reader, max int64) (*Manifest, error) {
 		case tar.TypeReg:
 			total += h.Size
 			if total > max {
-				return nil, fmt.Errorf("deployment exceeds %d bytes", max)
+				return nil, tooBig
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return nil, err
 			}
 			e, err := writeFile(target, filepath.Join(gzDst, filepath.FromSlash(rel)), tr, h.Size)
+			if lr.exceeded {
+				return nil, tooBig
+			}
 			if err != nil {
 				return nil, err
 			}
 			m.Files[rel] = e
 		}
 	}
+}
+
+// limitReader reads at most n bytes from r, then fails and sets exceeded.
+// Unlike io.LimitReader it doesn't report the cut-off as a clean EOF, which
+// tar could mistake for a truncated archive.
+type limitReader struct {
+	r        io.Reader
+	n        int64
+	exceeded bool
+}
+
+var errLimit = errors.New("inflated stream exceeds limit")
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.n <= 0 {
+		l.exceeded = true
+		return 0, errLimit
+	}
+	if int64(len(p)) > l.n {
+		p = p[:l.n]
+	}
+	n, err := l.r.Read(p)
+	l.n -= int64(n)
+	return n, err
 }
