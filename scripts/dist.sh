@@ -1,7 +1,7 @@
 #!/bin/sh
 # dist.sh <version> [os/arch…]: release tarballs and checksums in dist/.
 #
-#   dist/tspages_<version>_<os>_<arch>.tar.gz   (tspages, README.md)
+#   dist/tspages_<version>_<os>_<arch>.tar.gz   (tspages, README.md, LICENSE)
 #   dist/checksums.txt
 #
 # release.yml runs this; `make dist VERSION=v0.2.0` runs it locally.
@@ -24,7 +24,7 @@ for target in $TARGETS; do
 	mkdir "dist/$name"
 	CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
 		-ldflags "-s -w -X main.version=$VERSION" -o "dist/$name/tspages" ./cmd/tspages
-	cp README.md "dist/$name/"
+	cp README.md LICENSE "dist/$name/"
 	if [ "$target" = "$host" ]; then
 		got=$("dist/$name/tspages" version)
 		[ "$got" = "tspages $VERSION" ] || { echo "dist: $name prints '$got', want 'tspages $VERSION'" >&2; exit 1; }
