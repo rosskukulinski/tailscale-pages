@@ -6,6 +6,8 @@
 //	tspages delete [flags] <site>          remove a site
 //	tspages deployments [flags] <site>     list a site's retained deployments
 //	tspages rollback [flags] <site> [id]   make a retained deployment live
+//	tspages publish [flags] <site>         make a site public on Funnel
+//	tspages unpublish [flags] <site>       make a site tailnet-only again
 package main
 
 import (
@@ -56,6 +58,10 @@ func main() {
 		err = deploymentsCmd(ctx, args)
 	case "rollback":
 		err = rollbackCmd(ctx, args)
+	case "publish":
+		err = publishCmd(ctx, "publish", args)
+	case "unpublish":
+		err = publishCmd(ctx, "unpublish", args)
 	case "version", "-v", "--version":
 		fmt.Println("tspages", version)
 	case "-h", "--help", "help":
@@ -83,6 +89,8 @@ Usage:
   tspages rollback [flags] <site> [id]
                                   make a retained deployment live again
                                   (default: the one before the current)
+  tspages publish <site>          make <site> public on the internet (Funnel)
+  tspages unpublish <site>        make <site> tailnet-only again
   tspages version                 print the version
 
 Run "tspages <command> -h" for flags.
@@ -245,9 +253,16 @@ func listCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SITE\tDEPLOYMENT\tURL")
+	fmt.Fprintln(tw, "SITE\tDEPLOYMENT\tACCESS\tURL")
 	for _, s := range sites {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Deployment, s.URL)
+		access := "tailnet"
+		switch {
+		case s.PublicLive:
+			access = "public"
+		case s.Public:
+			access = "public (funnel down)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, s.Deployment, access, s.URL)
 	}
 	return tw.Flush()
 }
@@ -308,6 +323,24 @@ func rollbackCmd(ctx context.Context, args []string) error {
 	}
 	if res.Warning != "" {
 		fmt.Fprintln(os.Stderr, "warning:", res.Warning)
+	}
+	return nil
+}
+
+func publishCmd(ctx context.Context, name string, args []string) error {
+	fs, srv := clientFlags(name)
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: tspages %s <site>", name)
+	}
+	res, err := client.SetPublic(ctx, *srv, fs.Arg(0), name == "publish")
+	if err != nil {
+		return err
+	}
+	if res.Public {
+		fmt.Printf("%s is public: anyone on the internet can open %s\n", res.Site, res.URL)
+	} else {
+		fmt.Printf("%s is tailnet-only\n", res.Site)
 	}
 	return nil
 }

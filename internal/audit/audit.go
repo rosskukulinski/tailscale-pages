@@ -22,6 +22,9 @@ const (
 	ActionDeploy   = "deploy"
 	ActionRollback = "rollback"
 	ActionDelete   = "delete"
+
+	ActionPublish   = "publish"   // site made public on Funnel
+	ActionUnpublish = "unpublish" // site made tailnet-only again
 )
 
 // Entry is one successful change to a site.

@@ -84,6 +84,8 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 type sitePage struct {
 	Name        string
 	URL         string
+	Public      bool // stored setting
+	PublicLive  bool // Funnel listener is up
 	Deployments []store.Deployment
 	Audit       []audit.Entry
 }
@@ -97,6 +99,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;bo
 code{font-size:.9em}</style></head><body>
 <p><a href="/">tspages</a></p>
 <h1>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h1>
+{{if or .Deployments .Public}}<p>Access: {{if .PublicLive}}<strong>public</strong> on the internet (Funnel){{else if .Public}}<strong>public</strong> (Funnel down){{else}}tailnet only{{end}}</p>{{end}}
 <h2>Deployments</h2>
 {{if .Deployments}}<table><tr><th>Deployment</th><th>Source</th><th>Created</th></tr>
 {{range .Deployments}}<tr><td><code>{{.ID}}</code>{{if .Current}} <strong>live</strong>{{end}}</td>
@@ -134,9 +137,13 @@ func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := sitePage{Name: name, Deployments: deps, Audit: entries}
+	if cfg, err := s.cfg.Store.Settings(name); err == nil {
+		page.Public = cfg.Public
+	}
 	s.mu.Lock()
 	if n, ok := s.sites[name]; ok {
 		page.URL = "https://" + n.fqdn
+		page.PublicLive = n.isPublic()
 	}
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

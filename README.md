@@ -2,7 +2,7 @@
 
 GitHub Pages for your tailnet. Push a directory of static files and get a
 private HTTPS site at `https://<site>.<tailnet>.ts.net`. Only devices on your
-tailnet can reach it.
+tailnet can reach it, unless you [make it public](#public-sites-funnel).
 
 tspages is a community project. It is not affiliated with or endorsed by
 Tailscale Inc. Tailscale is a trademark of Tailscale Inc.
@@ -86,8 +86,8 @@ https://docs.tailnet-name.ts.net
    ```
 
    Upgrading from v0.1.0: the capability was
-   `github.com/rosskukulinski/tailscale-pages`. Rename it in your grants, or
-   start the server with `--capability github.com/rosskukulinski/tailscale-pages`
+   `github.com/rosskukulinski/tspages`. Rename it in your grants, or
+   start the server with `--capability github.com/rosskukulinski/tspages`
    (or `TSPAGES_CAPABILITY`) to keep the old one.
 
 3. Create an auth key that is **tagged `tag:pages`, reusable, pre-approved,
@@ -133,6 +133,9 @@ site's content or headers.
   closed to everyone.
 - Callers without a grant can still reach the node and see that it exists;
   they just get a 403.
+- A [public site](#public-sites-funnel) is the exception: Funnel requests
+  have no tailnet identity and skip the check. Tailnet requests to it are
+  still checked.
 - Each site node caches a caller's result for 30 seconds (5 for a denial),
   so a policy change takes up to that long to apply to someone who just
   loaded the site.
@@ -235,6 +238,8 @@ tspages delete docs                          # also removes the docs node from t
 tspages deployments docs                     # retained deployments, newest first; * marks the live one
 tspages rollback docs                        # make the deployment before the live one live again
 tspages rollback docs 20250102-150405.000-abc123   # or a specific retained deployment
+tspages publish docs                         # serve docs on the public internet too (Funnel)
+tspages unpublish docs                       # back to tailnet-only
 ```
 
 The server keeps the last `-keep` deployments of each site (default 3).
@@ -307,6 +312,63 @@ lines:
   `Content-Length`, `Accept-Ranges` and `Last-Modified` are set while
   serving and can't be removed.
 - Limits: 100 rules, 2,000 bytes per line, 1 MiB per file.
+
+## Public sites (Funnel)
+
+Sites are tailnet-only by default. `tspages publish <site>` also serves a site
+on the public internet through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel),
+at the same `https://<site>.<tailnet>.ts.net` URL. `tspages unpublish <site>`
+takes it back to tailnet-only. Both take effect immediately, without restarting
+anything.
+
+- **Public is a site setting, not a deployment setting.** It is stored in
+  `data/sites/<site>/site.json`, stays on across deploys and restarts, and is
+  cleared only by `unpublish` or by deleting the site.
+- **Only site nodes go on Funnel.** The control plane (`pages`) is never
+  exposed, so deploying, publishing and the site index stay tailnet-only.
+- `tspages list`, `/api/sites` (`public`, `public_live`), the index page and
+  the site's `/sites/<name>` page show
+  which sites are public. "public (Funnel down)" means the site is marked
+  public but Funnel failed to start for it after a restart; the server log
+  says why.
+
+Publishing needs two things in the tailnet policy:
+
+```jsonc
+// 1. Let the tspages nodes use Funnel.
+"nodeAttrs": [
+  {"target": ["tag:pages"], "attr": ["funnel"]},
+],
+"grants": [
+  // 2. Let someone publish: site names or globs, as for "deploy".
+  {
+    "src": ["autogroup:admin"],
+    "dst": ["tag:pages"],
+    "app": {"github.com/rosskukulinski/tspages": [{"deploy": ["*"], "public": ["docs"]}]},
+  },
+],
+```
+
+Without the `funnel` node attribute, `publish` fails with an error saying so,
+and the site stays tailnet-only. A `deploy` grant does not allow publishing,
+and neither does `-allow-users`: making a site public always takes a
+`"public"` grant.
+
+**Before you publish, know that:**
+
+- A public site is fully public. Funnel requests carry no tailnet identity, so
+  [view grants](#restricting-who-can-view-a-site) can't apply to them: with
+  `-require-view-grant`, Funnel visitors to a public site skip the view check.
+  Tailnet visitors are still checked, so someone on the tailnet without a
+  `view` grant gets 403 on the tailnet but can still read the site from off
+  the tailnet through Funnel. Publishing a site in effect grants view to
+  everyone.
+- Publishing takes something built to be tailnet-only and puts it on the
+  internet. Anyone who can deploy to a public site can put content in front of
+  the whole internet, so give `deploy` grants on public sites as carefully as
+  `public` grants.
+- Funnel serves only on port 443 here. The `http://` redirect stays
+  tailnet-only.
 
 ## GitHub
 
@@ -445,13 +507,16 @@ public repos) or raise `-poll-interval`.
 | POST   | `/api/sites/{name}/rollback` | deploy | optional JSON `{"deployment": "<id>"}`; default is the deployment before the current one. 404 for an unknown ID, 409 if there is no older deployment |
 | DELETE | `/api/sites/{name}`          | deploy | 204                      |
 | GET    | `/api/audit?site=&limit=`    | tailnet| JSON audit entries, newest first; `site` filters, `limit` defaults to 100 (at most 1000) |
+| POST   | `/api/sites/{name}/publish`  | public | serve the site on Funnel too; `{"site","public":true,"url"}`. 409 if Funnel can't be enabled (for example, no `funnel` node attribute) |
+| POST   | `/api/sites/{name}/unpublish`| public | back to tailnet-only; `{"site","public":false,"url"}` |
 
 ### Audit log
 
-Every successful deploy (through the API or branch sync), rollback and
-delete appends one JSON line to `<data>/audit.jsonl`: `time`, `action`
-(`deploy`, `rollback`, `delete`), `site`, `deployment` (the one deployed,
-rolled back to, or live when the site was deleted), `by` (login name,
+Every successful deploy (through the API or branch sync), rollback,
+delete, publish and unpublish appends one JSON line to `<data>/audit.jsonl`:
+`time`, `action` (`deploy`, `rollback`, `delete`, `publish`, `unpublish`),
+`site`, `deployment` (the one deployed, rolled back to, or live when the site
+was deleted, published or unpublished), `by` (login name,
 tagged node, or `branch-sync`) and that deployment's `meta`. The file is
 append-only and **never pruned**, so it outlives pruned deployments and
 deleted sites. It grows by a few hundred bytes per action; rotate or
@@ -461,7 +526,7 @@ matters.
 ## Layout
 
 ```
-cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback
+cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback, publish, unpublish
 internal/server/    tsnet nodes, control API, auth, static file serving
 internal/store/     on-disk deployments, safe tar extraction, atomic swap, pruning
 internal/audit/     append-only audit log (audit.jsonl)
@@ -485,7 +550,7 @@ waiting on a design call (see [AGENTS.md](AGENTS.md)).
 - [x] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tspages/issues/2))
 - [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tspages/issues/3))
 - [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tspages/issues/4))
-- [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tspages/issues/5))
+- [x] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tspages/issues/5))
 - [x] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tspages/issues/6))
 - [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tspages/issues/7))
 - [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tspages/issues/8))

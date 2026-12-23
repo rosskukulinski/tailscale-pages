@@ -17,10 +17,12 @@ import (
 // siteHandler serves the live deployment of one site with GitHub Pages-like
 // semantics: /foo/ -> foo/index.html, /foo -> foo.html, and a custom
 // 404.html when present. A non-nil gate must allow each request first;
-// otherwise the caller gets a bare 403.
+// otherwise the caller gets a bare 403. Requests from the Funnel listener
+// skip the gate: a site on Funnel is public, and they have no tailnet
+// identity to check.
 func siteHandler(st *store.Store, name string, gate *viewGate) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if gate != nil && !gate.allow(r) {
+		if gate != nil && !fromFunnel(r) && !gate.allow(r) {
 			forbidden(w)
 			return
 		}

@@ -56,13 +56,17 @@ func TestIndexTemplate(t *testing.T) {
 			Meta: &store.Meta{SourceURL: "https://github.com/o/r", Commit: "0123456789", Ref: "main", DeployedBy: "ci"}},
 			URL: "https://docs.example.ts.net"},
 		{Site: store.Site{Name: "plain", Deployment: "d2", UpdatedAt: time.Now()}},
+		{Site: store.Site{Name: "pub", Deployment: "d3", UpdatedAt: time.Now(), Public: true},
+			URL: "https://pub.example.ts.net", PublicLive: true},
+		{Site: store.Site{Name: "pubdown", Deployment: "d4", UpdatedAt: time.Now(), Public: true},
+			URL: "https://pubdown.example.ts.net"},
 	}
 	var b strings.Builder
 	if err := indexTmpl.Execute(&b, infos); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"https://github.com/o/r/commit/0123456789", ">0123456<", "plain (starting)", "<code>d2</code>"} {
+	for _, want := range []string{"https://github.com/o/r/commit/0123456789", ">0123456<", "plain (starting)", "<code>d2</code>", "<td>tailnet</td>", "<td><strong>public</strong></td>", "(Funnel down)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("index missing %q", want)
 		}

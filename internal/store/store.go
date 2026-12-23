@@ -5,6 +5,7 @@
 //	<root>/sites/<name>/deployments/<id>/...   immutable deployment trees
 //	<root>/sites/<name>/current -> deployments/<id>   atomically swapped symlink
 //	<root>/sites/<name>/assets/<id>/...       manifest and gzip copies (manifest.go)
+//	<root>/sites/<name>/site.json             site settings (public), kept across deploys
 package store
 
 import (
@@ -29,7 +30,10 @@ import (
 	"github.com/rosskukulinski/tspages/internal/rules"
 )
 
-const currentLink = "current"
+const (
+	currentLink  = "current"
+	settingsFile = "site.json"
+)
 
 // ErrNotFound is returned when a site has no live deployment.
 var ErrNotFound = errors.New("site not found")
@@ -58,6 +62,13 @@ type Site struct {
 	Deployment string    `json:"deployment"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	Meta       *Meta     `json:"meta,omitempty"`
+	Public     bool      `json:"public"`
+}
+
+// Settings are per-site settings that belong to the site rather than to a
+// deployment. They are stored in <site>/site.json and survive deploys.
+type Settings struct {
+	Public bool `json:"public"` // served on Tailscale Funnel
 }
 
 // Meta records where a deployment came from. It is stored beside the
@@ -150,6 +161,7 @@ func (s *Store) Sites() ([]Site, error) {
 			Deployment: id,
 			UpdatedAt:  fi.ModTime(),
 			Meta:       readMeta(filepath.Join(s.siteDir(e.Name()), "deployments", id+".json")),
+			Public:     s.readSettings(e.Name()).Public,
 		})
 	}
 	return out, nil
@@ -369,6 +381,46 @@ func (s *Store) Delete(name string) error {
 		return ErrNotFound
 	}
 	return os.RemoveAll(s.siteDir(name))
+}
+
+// Settings returns the settings of a site with a live deployment.
+func (s *Store) Settings(name string) (Settings, error) {
+	if _, err := s.Current(name); err != nil {
+		return Settings{}, err
+	}
+	return s.readSettings(name), nil
+}
+
+// SetPublic records whether the site is served on Funnel. The site must
+// have a live deployment.
+func (s *Store) SetPublic(name string, public bool) error {
+	if _, err := s.Current(name); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.readSettings(name)
+	st.Public = public
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(s.siteDir(name), settingsFile)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// readSettings returns the stored settings, or the zero value (not public)
+// if there are none or they can't be read.
+func (s *Store) readSettings(name string) Settings {
+	var st Settings
+	if b, err := os.ReadFile(filepath.Join(s.siteDir(name), settingsFile)); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	return st
 }
 
 // prune deletes all but the newest Keep deployments, always keeping

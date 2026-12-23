@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,6 +69,12 @@ type Server struct {
 	sites    map[string]*node
 	starting map[string]*pending // sites whose node is coming up
 	closed   bool                // Run is shutting down; start no more nodes
+
+	// Seams for tests, which have no tsnet node. whoIs nil means use the
+	// control plane's LocalClient.
+	whoIs        whoIsFunc
+	listenFunnel func(*node) (net.Listener, error)
+	closeFunnel  func(*node, net.Listener) error
 }
 
 // pending is a site node that is starting. Callers of ensureSite for the
@@ -97,12 +104,24 @@ type node struct {
 	hostname string
 	fqdn     string
 	ts       *tsnet.Server
+	handler  http.Handler // also served on Funnel while the site is public
 	servers  []*http.Server
+
+	funnelMu  sync.Mutex
+	funnelLn  net.Listener // non-nil while the site is public
+	funnelSrv *http.Server
 }
 
 // New returns a Server for cfg.
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, sites: map[string]*node{}, starting: map[string]*pending{}, audit: auditLog(cfg.Store)}
+	s := &Server{
+		cfg:          cfg,
+		sites:        map[string]*node{},
+		starting:     map[string]*pending{},
+		audit:        auditLog(cfg.Store),
+		listenFunnel: tsnetListenFunnel,
+		closeFunnel:  tsnetCloseFunnel,
+	}
 	s.startNode = s.startTSNode
 	return s
 }
@@ -204,12 +223,12 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 		ts.Close()
 		return nil, fmt.Errorf("%s: no cert domains; enable MagicDNS and HTTPS certificates for the tailnet", hostname)
 	}
-	n := &node{hostname: hostname, fqdn: doms[0], ts: ts}
 	h, err := mkHandler(ts)
 	if err != nil {
 		ts.Close()
 		return nil, err
 	}
+	n := &node{hostname: hostname, fqdn: doms[0], ts: ts, handler: h}
 
 	tlsLn, err := ts.ListenTLS("tcp", ":443")
 	if err != nil {
@@ -232,6 +251,11 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 func (n *node) close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	n.funnelMu.Lock()
+	if n.funnelSrv != nil {
+		_ = n.funnelSrv.Shutdown(ctx)
+	}
+	n.funnelMu.Unlock()
 	for _, hs := range n.servers {
 		_ = hs.Shutdown(ctx)
 	}
@@ -274,6 +298,13 @@ func (s *Server) ensureSite(name string) (*node, error) {
 		return s.siteNodeHandler(ts, name)
 	})
 	cancel()
+	if err == nil {
+		// Before the node is registered or waiters are released, so they
+		// see a public site already on Funnel. If the site was removed
+		// meanwhile, closing the node below (or in removeSite) closes
+		// the Funnel listener too.
+		s.restoreFunnel(name, n)
+	}
 
 	s.mu.Lock()
 	delete(s.starting, name)
@@ -297,8 +328,9 @@ func (s *Server) ensureSite(name string) (*node, error) {
 // RequireViewGrant, the node checks each caller's view grant with its own
 // WhoIs, so the grant's dst is the site node.
 func (s *Server) siteNodeHandler(ts *tsnet.Server, name string) (http.Handler, error) {
-	// A site that is public by decision (Funnel, #5) would skip the view
-	// check here: it has no tailnet identity to check.
+	// A public site's Funnel requests skip the view check, which siteHandler
+	// does for requests from the Funnel listener (see fromFunnel): they
+	// have no tailnet identity to check. Tailnet requests are still checked.
 	if !s.cfg.RequireViewGrant {
 		return siteHandler(s.cfg.Store, name, nil), nil
 	}
@@ -382,12 +414,15 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("GET /api/sites/{name}/deployments", s.handleDeployments)
 	mux.HandleFunc("POST /api/sites/{name}/rollback", s.handleRollback)
 	mux.HandleFunc("DELETE /api/sites/{name}", s.handleDelete)
+	mux.HandleFunc("POST /api/sites/{name}/publish", s.handlePublish)
+	mux.HandleFunc("POST /api/sites/{name}/unpublish", s.handleUnpublish)
 	return mux
 }
 
 type siteInfo struct {
 	store.Site
-	URL string `json:"url,omitempty"`
+	URL        string `json:"url,omitempty"`
+	PublicLive bool   `json:"public_live"` // Funnel listener is up
 }
 
 func (s *Server) siteInfos() ([]siteInfo, error) {
@@ -402,6 +437,9 @@ func (s *Server) siteInfos() ([]siteInfo, error) {
 		si := siteInfo{Site: site}
 		if n, ok := s.sites[site.Name]; ok {
 			si.URL = "https://" + n.fqdn
+			// Public is the stored setting; PublicLive says whether Funnel
+			// is actually up (it isn't if enabling it failed at startup).
+			si.PublicLive = n.isPublic()
 		}
 		out = append(out, si)
 	}
@@ -425,13 +463,14 @@ var indexTmpl = template.Must(template.New("index").Parse(`<!doctype html>
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #ddd}
 code{font-size:.9em}</style></head><body>
 <h1>tspages</h1>
-{{if .}}<table><tr><th>Site</th><th>Source</th><th>Updated</th></tr>
+{{if .}}<table><tr><th>Site</th><th>Source</th><th>Updated</th><th>Access</th></tr>
 {{range .}}{{$dep := .Deployment}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}} (starting){{end}}
 <br><small><a href="/sites/{{.Name}}">history</a></small></td>
 <td>{{with .Meta}}{{if .CommitURL}}<a href="{{.CommitURL}}"><code>{{.ShortCommit}}</code></a>{{end}}
 {{if .Ref}}<code>{{.Ref}}</code>{{end}}{{if .RunURL}} · <a href="{{.RunURL}}">run</a>{{end}}
 {{if .DeployedBy}}<br><small>by {{.DeployedBy}}</small>{{end}}{{else}}<code>{{$dep}}</code>{{end}}</td>
-<td>{{.UpdatedAt.Format "2006-01-02 15:04 MST"}}</td></tr>{{end}}
+<td>{{.UpdatedAt.Format "2006-01-02 15:04 MST"}}</td>
+<td>{{if .PublicLive}}<strong>public</strong>{{else if .Public}}<strong>public</strong> (Funnel down){{else}}tailnet{{end}}</td></tr>{{end}}
 </table>{{else}}<p>No sites yet. Deploy one with <code>tspages deploy ./dist --site hello</code>.</p>{{end}}
 </body></html>`))
 
@@ -578,12 +617,13 @@ func (s *Server) validSiteName(name string) bool {
 // capRule is the value of the tspages capability in a tailnet grant.
 // Entries are site names or path.Match globs. "deploy" allows deploys,
 // rollbacks and deletes; "view" allows reading the site when the server
-// runs with -require-view-grant:
+// runs with -require-view-grant; "public" allows publishing it on Funnel:
 //
-//	"app": {"<capability>": [{"deploy": ["docs", "docs-pr-*"], "view": ["*"]}]}
+//	"app": {"<capability>": [{"deploy": ["docs", "docs-pr-*"], "view": ["*"], "public": ["docs"]}]}
 type capRule struct {
 	Deploy []string `json:"deploy"`
 	View   []string `json:"view"`
+	Public []string `json:"public,omitempty"`
 }
 
 // capRules parses the grants of capability in a WhoIs CapMap.
@@ -599,11 +639,15 @@ type identity struct {
 }
 
 func (s *Server) identify(r *http.Request) (*identity, error) {
-	lc, err := s.control.ts.LocalClient()
-	if err != nil {
-		return nil, err
+	whoIs := s.whoIs
+	if whoIs == nil {
+		lc, err := s.control.ts.LocalClient()
+		if err != nil {
+			return nil, err
+		}
+		whoIs = lc.WhoIs
 	}
-	who, err := lc.WhoIs(r.Context(), r.RemoteAddr)
+	who, err := whoIs(r.Context(), r.RemoteAddr)
 	if err != nil {
 		return nil, fmt.Errorf("unknown peer: %w", err)
 	}
@@ -641,6 +685,26 @@ func (s *Server) authorize(r *http.Request, site string) (string, error) {
 		return who, nil
 	}
 	return "", fmt.Errorf("%s is not allowed to deploy %q (grant %s or use -allow-users)", who, site, s.cfg.Capability)
+}
+
+// authorizePublic returns a printable identity if the caller may publish or
+// unpublish site. Only a grant's "public" list allows it; -allow-users
+// does not, so making a site public is always an explicit policy decision.
+func (s *Server) authorizePublic(r *http.Request, site string) (string, error) {
+	id, err := s.identify(r)
+	if err != nil {
+		return "", err
+	}
+	who := id.Login
+	if who == "" {
+		who = id.Node
+	}
+	for _, rule := range id.Rules {
+		if matchAny(rule.Public, site) {
+			return who, nil
+		}
+	}
+	return "", fmt.Errorf("%s is not allowed to make %q public (needs \"public\": [%q] in a %s grant)", who, site, site, s.cfg.Capability)
 }
 
 func matchAny(patterns []string, site string) bool {
