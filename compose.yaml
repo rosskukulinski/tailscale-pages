@@ -1,0 +1,9 @@
+services:
+  tspages:
+    build: .
+    image: tspages:latest
+    container_name: tspages
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data

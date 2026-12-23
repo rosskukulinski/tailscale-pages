@@ -1,0 +1,58 @@
+# Copy to .github/workflows/tailscale-pages.yml in a site's repo.
+#
+# Setup (once per repo or org):
+#   - secrets.TS_OAUTH_CLIENT_ID / secrets.TS_OAUTH_SECRET: a Tailscale OAuth
+#     client with the auth_keys scope, allowed to create tag:ci nodes
+#   - vars.TSPAGES_SERVER: https://pages.<tailnet>.ts.net
+#
+# Pushes to main deploy <repo>. Pull requests deploy <repo>-pr-<n>, and the
+# preview is deleted when the PR closes. Fork PRs get no secrets, so they
+# don't get previews.
+name: Tailscale Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tailscale-pages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'preview' || 'tailscale-pages' }}
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Build your site into ./dist (or change `path` below).
+      # - uses: actions/setup-node@v4
+      #   with: { node-version: 22, cache: npm }
+      # - run: npm ci && npm run build
+
+      - id: pages
+        uses: rosskukulinski/tailscale-pages@v0
+        with:
+          server: ${{ vars.TSPAGES_SERVER }}
+          path: dist
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+
+  cleanup-preview:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: rosskukulinski/tailscale-pages@v0
+        with:
+          command: delete
+          server: ${{ vars.TSPAGES_SERVER }}
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}

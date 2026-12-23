@@ -1,0 +1,455 @@
+// Package server runs the tspages control plane and one tsnet node per site.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/tailcfg"
+	"tailscale.com/tsnet"
+
+	"github.com/rosskukulinski/tailscale-pages/internal/store"
+)
+
+// Config configures a Server.
+type Config struct {
+	Store       *store.Store
+	StateDir    string   // tsnet state, one subdir per node
+	ControlHost string   // tailnet hostname of the control plane, e.g. "pages"
+	SitePrefix  string   // prepended to site names to form their hostnames
+	AuthKey     string   // tagged, reusable auth key; empty = interactive login
+	Capability  string   // grant capability that authorizes deploys
+	AllowUsers  []string // login names always allowed to deploy (bootstrap)
+	MaxUpload   int64    // max compressed upload size
+	Verbose     bool     // include tsnet backend logs
+}
+
+// Server is the tspages daemon.
+type Server struct {
+	cfg     Config
+	ctx     context.Context
+	control *node
+
+	mu    sync.Mutex
+	sites map[string]*node
+}
+
+type node struct {
+	hostname string
+	fqdn     string
+	ts       *tsnet.Server
+	servers  []*http.Server
+}
+
+// New returns a Server for cfg.
+func New(cfg Config) *Server {
+	return &Server{cfg: cfg, sites: map[string]*node{}}
+}
+
+// Run brings up the control plane and every deployed site, then blocks until
+// ctx is cancelled.
+func (s *Server) Run(ctx context.Context) error {
+	s.ctx = ctx
+	ctrl, err := s.startNode(ctx, s.cfg.ControlHost, s.controlHandler())
+	if err != nil {
+		return err
+	}
+	s.control = ctrl
+	log.Printf("control plane: https://%s", ctrl.fqdn)
+
+	sites, err := s.cfg.Store.Sites()
+	if err != nil {
+		return fmt.Errorf("listing sites: %w", err)
+	}
+	for _, site := range sites {
+		n, err := s.ensureSite(site.Name)
+		if err != nil {
+			log.Printf("site %s: %v", site.Name, err)
+			continue
+		}
+		log.Printf("site %s: https://%s", site.Name, n.fqdn)
+	}
+
+	<-ctx.Done()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, n := range s.sites {
+		n.close()
+	}
+	ctrl.close()
+	return nil
+}
+
+func (s *Server) startNode(ctx context.Context, hostname string, h http.Handler) (*node, error) {
+	logf := func(string, ...any) {}
+	if s.cfg.Verbose {
+		logf = func(format string, args ...any) { log.Printf("["+hostname+"] "+format, args...) }
+	}
+	ts := &tsnet.Server{
+		Hostname: hostname,
+		Dir:      filepath.Join(s.cfg.StateDir, hostname),
+		AuthKey:  s.cfg.AuthKey,
+		Logf:     logf,
+		UserLogf: func(format string, args ...any) { log.Printf("["+hostname+"] "+format, args...) },
+	}
+	if _, err := ts.Up(ctx); err != nil {
+		ts.Close()
+		return nil, fmt.Errorf("bringing up %s: %w", hostname, err)
+	}
+	doms := ts.CertDomains()
+	if len(doms) == 0 {
+		ts.Close()
+		return nil, fmt.Errorf("%s: no cert domains; enable MagicDNS and HTTPS certificates for the tailnet", hostname)
+	}
+	n := &node{hostname: hostname, fqdn: doms[0], ts: ts}
+
+	tlsLn, err := ts.ListenTLS("tcp", ":443")
+	if err != nil {
+		ts.Close()
+		return nil, err
+	}
+	plainLn, err := ts.Listen("tcp", ":80")
+	if err != nil {
+		ts.Close()
+		return nil, err
+	}
+	main := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	redirect := &http.Server{Handler: redirectHTTPS(n.fqdn), ReadHeaderTimeout: 10 * time.Second}
+	go main.Serve(tlsLn)
+	go redirect.Serve(plainLn)
+	n.servers = []*http.Server{main, redirect}
+	return n, nil
+}
+
+func (n *node) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, hs := range n.servers {
+		_ = hs.Shutdown(ctx)
+	}
+	_ = n.ts.Close()
+}
+
+func redirectHTTPS(fqdn string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+fqdn+r.URL.RequestURI(), http.StatusMovedPermanently)
+	})
+}
+
+// ensureSite starts the tsnet node for a site if it isn't already running.
+// TODO: this holds s.mu while the node comes up; use per-site singleflight
+// if deploys of different new sites need to run concurrently.
+func (s *Server) ensureSite(name string) (*node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n, ok := s.sites[name]; ok {
+		return n, nil
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 90*time.Second)
+	defer cancel()
+	n, err := s.startNode(ctx, s.cfg.SitePrefix+name, siteHandler(s.cfg.Store, name))
+	if err != nil {
+		return nil, err
+	}
+	s.sites[name] = n
+	return n, nil
+}
+
+// removeSite logs the site's node out of the tailnet (which removes the
+// device) and deletes its state.
+func (s *Server) removeSite(name string) {
+	s.mu.Lock()
+	n, ok := s.sites[name]
+	delete(s.sites, name)
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	if lc, err := n.ts.LocalClient(); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := lc.Logout(ctx); err != nil {
+			log.Printf("site %s: logout: %v", name, err)
+		}
+		cancel()
+	}
+	n.close()
+	_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, n.hostname))
+}
+
+// --- control plane ---
+
+func (s *Server) controlHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.HandleFunc("GET /api/sites", s.handleList)
+	mux.HandleFunc("GET /api/whoami", s.handleWhoami)
+	mux.HandleFunc("POST /api/sites/{name}/deploy", s.handleDeploy)
+	mux.HandleFunc("DELETE /api/sites/{name}", s.handleDelete)
+	return mux
+}
+
+type siteInfo struct {
+	store.Site
+	URL string `json:"url,omitempty"`
+}
+
+func (s *Server) siteInfos() ([]siteInfo, error) {
+	sites, err := s.cfg.Store.Sites()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]siteInfo, 0, len(sites))
+	for _, site := range sites {
+		si := siteInfo{Site: site}
+		if n, ok := s.sites[site.Name]; ok {
+			si.URL = "https://" + n.fqdn
+		}
+		out = append(out, si)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
+	infos, err := s.siteInfos()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, infos)
+}
+
+var indexTmpl = template.Must(template.New("index").Parse(`<!doctype html>
+<html><head><meta charset="utf-8"><title>Tailscale Pages</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #ddd}
+code{font-size:.9em}</style></head><body>
+<h1>Tailscale Pages</h1>
+{{if .}}<table><tr><th>Site</th><th>Source</th><th>Updated</th></tr>
+{{range .}}{{$dep := .Deployment}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}} (starting){{end}}</td>
+<td>{{with .Meta}}{{if .CommitURL}}<a href="{{.CommitURL}}"><code>{{.ShortCommit}}</code></a>{{end}}
+{{if .Ref}}<code>{{.Ref}}</code>{{end}}{{if .RunURL}} · <a href="{{.RunURL}}">run</a>{{end}}
+{{if .DeployedBy}}<br><small>by {{.DeployedBy}}</small>{{end}}{{else}}<code>{{$dep}}</code>{{end}}</td>
+<td>{{.UpdatedAt.Format "2006-01-02 15:04 MST"}}</td></tr>{{end}}
+</table>{{else}}<p>No sites yet. Deploy one with <code>tspages deploy ./dist --site hello</code>.</p>{{end}}
+</body></html>`))
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	infos, err := s.siteInfos()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = indexTmpl.Execute(w, infos)
+}
+
+func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
+	id, err := s.identify(r)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, id)
+}
+
+type deployResponse struct {
+	Site       string `json:"site"`
+	Deployment string `json:"deployment"`
+	URL        string `json:"url,omitempty"`
+	Warning    string `json:"warning,omitempty"`
+}
+
+func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !s.validSiteName(name) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid site name %q", name))
+		return
+	}
+	who, err := s.authorize(r, name)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload)
+	meta := metaFromHeaders(r.Header)
+	meta.DeployedBy = who
+	id, err := s.cfg.Store.Deploy(name, r.Body, meta)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	log.Printf("deploy site=%s deployment=%s by=%s", name, id, who)
+
+	resp := deployResponse{Site: name, Deployment: id}
+	if n, err := s.ensureSite(name); err != nil {
+		resp.Warning = "deployed, but the site's tailnet node failed to start: " + err.Error()
+	} else {
+		resp.URL = "https://" + n.fqdn
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	who, err := s.authorize(r, name)
+	if err != nil {
+		writeError(w, http.StatusForbidden, err)
+		return
+	}
+	s.removeSite(name)
+	if err := s.cfg.Store.Delete(name); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, err)
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	log.Printf("delete site=%s by=%s", name, who)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) validSiteName(name string) bool {
+	return store.ValidName(name) && s.cfg.SitePrefix+name != s.cfg.ControlHost
+}
+
+// --- auth ---
+
+// capRule is the value of the tspages capability in a tailnet grant.
+// Entries are site names or path.Match globs:
+//
+//	"app": {"<capability>": [{"deploy": ["docs", "docs-pr-*"]}]}
+type capRule struct {
+	Deploy []string `json:"deploy"`
+}
+
+type identity struct {
+	Login  string    `json:"login"`
+	Node   string    `json:"node"`
+	Tagged bool      `json:"tagged"`
+	Rules  []capRule `json:"rules"`
+}
+
+func (s *Server) identify(r *http.Request) (*identity, error) {
+	lc, err := s.control.ts.LocalClient()
+	if err != nil {
+		return nil, err
+	}
+	who, err := lc.WhoIs(r.Context(), r.RemoteAddr)
+	if err != nil {
+		return nil, fmt.Errorf("unknown peer: %w", err)
+	}
+	id := &identity{}
+	if who.Node != nil {
+		id.Node = who.Node.ComputedName
+		id.Tagged = who.Node.IsTagged()
+	}
+	if who.UserProfile != nil && !id.Tagged {
+		id.Login = who.UserProfile.LoginName
+	}
+	id.Rules, err = tailcfg.UnmarshalCapJSON[capRule](who.CapMap, tailcfg.PeerCapability(s.cfg.Capability))
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s grant: %w", s.cfg.Capability, err)
+	}
+	return id, nil
+}
+
+// authorize returns a printable identity if the caller may modify site.
+func (s *Server) authorize(r *http.Request, site string) (string, error) {
+	id, err := s.identify(r)
+	if err != nil {
+		return "", err
+	}
+	who := id.Login
+	if who == "" {
+		who = id.Node
+	}
+	for _, rule := range id.Rules {
+		if matchAny(rule.Deploy, site) {
+			return who, nil
+		}
+	}
+	if id.Login != "" && slices.Contains(s.cfg.AllowUsers, id.Login) {
+		return who, nil
+	}
+	return "", fmt.Errorf("%s is not allowed to deploy %q (grant %s or use -allow-users)", who, site, s.cfg.Capability)
+}
+
+func matchAny(patterns []string, site string) bool {
+	for _, p := range patterns {
+		if ok, _ := path.Match(p, site); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Deploy-source headers. The CLI fills them from GitHub Actions env vars;
+// any CI can set them.
+const (
+	hdrSourceURL = "X-Tspages-Source-Url"
+	hdrCommit    = "X-Tspages-Commit"
+	hdrRef       = "X-Tspages-Ref"
+	hdrRunURL    = "X-Tspages-Run-Url"
+)
+
+var (
+	commitRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	refRE    = regexp.MustCompile(`^[\x21-\x7e]{1,255}$`)
+)
+
+// metaFromHeaders extracts deploy-source metadata, dropping malformed values.
+func metaFromHeaders(h http.Header) *store.Meta {
+	m := &store.Meta{
+		SourceURL: httpsURL(h.Get(hdrSourceURL)),
+		RunURL:    httpsURL(h.Get(hdrRunURL)),
+	}
+	if c := strings.ToLower(h.Get(hdrCommit)); commitRE.MatchString(c) {
+		m.Commit = c
+	}
+	if r := h.Get(hdrRef); refRE.MatchString(r) {
+		m.Ref = r
+	}
+	return m
+}
+
+func httpsURL(raw string) string {
+	if len(raw) > 512 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return ""
+	}
+	return strings.TrimRight(u.String(), "/")
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
+}

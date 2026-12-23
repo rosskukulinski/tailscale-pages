@@ -1,0 +1,69 @@
+name: Tailscale Pages
+description: Deploy a static site to Tailscale Pages, private HTTPS hosting on your tailnet.
+author: rosskukulinski
+branding:
+  icon: upload-cloud
+  color: blue
+
+inputs:
+  server:
+    description: Control plane URL, e.g. https://pages.<tailnet>.ts.net
+    required: true
+  path:
+    description: Directory to deploy. Must contain index.html at its root.
+    default: dist
+  site:
+    description: Site name (DNS label). Defaults to the repository name.
+    default: ""
+  preview:
+    description: >-
+      Deploy pull requests to "<site>-pr-<number>" instead of "<site>".
+      auto (on pull_request events) | true | false
+    default: auto
+  command:
+    description: deploy | delete. Use delete when a PR closes to remove its preview.
+    default: deploy
+  oauth-client-id:
+    description: >-
+      Tailscale OAuth client ID. When set, the runner joins the tailnet as an
+      ephemeral node via tailscale/github-action. Omit if you connect yourself.
+    default: ""
+  oauth-secret:
+    description: Tailscale OAuth client secret.
+    default: ""
+  tags:
+    description: Tags for the ephemeral runner node.
+    default: tag:ci
+
+outputs:
+  page_url:
+    description: HTTPS URL of the deployed site
+    value: ${{ steps.run.outputs.page_url }}
+  site:
+    description: Site name that was deployed or deleted
+    value: ${{ steps.run.outputs.site }}
+  deployment:
+    description: Deployment ID
+    value: ${{ steps.run.outputs.deployment }}
+
+runs:
+  using: composite
+  steps:
+    - name: Connect to tailnet
+      if: inputs.oauth-client-id != ''
+      uses: tailscale/github-action@v3
+      with:
+        oauth-client-id: ${{ inputs.oauth-client-id }}
+        oauth-secret: ${{ inputs.oauth-secret }}
+        tags: ${{ inputs.tags }}
+
+    - name: ${{ inputs.command == 'delete' && 'Delete site' || 'Deploy site' }}
+      id: run
+      shell: bash
+      env:
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_SITE: ${{ inputs.site }}
+        INPUT_PREVIEW: ${{ inputs.preview }}
+        INPUT_COMMAND: ${{ inputs.command }}
+      run: '"$GITHUB_ACTION_PATH/scripts/action.sh"'

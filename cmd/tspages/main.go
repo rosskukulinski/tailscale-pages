@@ -1,0 +1,194 @@
+// Command tspages hosts static sites on your tailnet, GitHub Pages style.
+//
+//	tspages serve  [flags]                 run the daemon
+//	tspages deploy [flags] <dir>           publish a directory as a site
+//	tspages list   [flags]                 list sites
+//	tspages delete [flags] <site>          remove a site
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/rosskukulinski/tailscale-pages/internal/client"
+	"github.com/rosskukulinski/tailscale-pages/internal/server"
+	"github.com/rosskukulinski/tailscale-pages/internal/store"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+const defaultCapability = "github.com/rosskukulinski/tailscale-pages"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var err error
+	switch cmd, args := os.Args[1], os.Args[2:]; cmd {
+	case "serve":
+		err = serveCmd(ctx, args)
+	case "deploy":
+		err = deployCmd(ctx, args)
+	case "list", "ls":
+		err = listCmd(ctx, args)
+	case "delete", "rm":
+		err = deleteCmd(ctx, args)
+	case "version", "-v", "--version":
+		fmt.Println("tspages", version)
+	case "-h", "--help", "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tspages:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `Tailscale Pages: static site hosting on your tailnet.
+
+Usage:
+  tspages serve  [flags]          run the daemon
+  tspages deploy [flags] <dir>    publish <dir> as a site
+  tspages list   [flags]          list sites
+  tspages delete [flags] <site>   remove a site
+  tspages version                 print the version
+
+Run "tspages <command> -h" for flags.
+`)
+	os.Exit(2)
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func serveCmd(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	dataDir := fs.String("data", env("TSPAGES_DATA", "./data"), "data directory (sites + tsnet state)")
+	controlHost := fs.String("hostname", env("TSPAGES_HOSTNAME", "pages"), "tailnet hostname of the control plane")
+	prefix := fs.String("site-prefix", env("TSPAGES_SITE_PREFIX", ""), "prefix for site hostnames (e.g. \"pages-\")")
+	capability := fs.String("capability", env("TSPAGES_CAPABILITY", defaultCapability), "grant capability that authorizes deploys")
+	allowUsers := fs.String("allow-users", env("TSPAGES_ALLOW_USERS", ""), "comma-separated login names always allowed to deploy")
+	keep := fs.Int("keep", 3, "deployments to retain per site")
+	maxUpload := fs.Int64("max-upload-mb", 512, "max compressed upload size in MiB")
+	verbose := fs.Bool("verbose", false, "log tsnet internals")
+	_ = fs.Parse(args)
+
+	var users []string
+	for _, u := range strings.Split(*allowUsers, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			users = append(users, u)
+		}
+	}
+
+	st := &store.Store{Root: *dataDir, Keep: *keep}
+	srv := server.New(server.Config{
+		Store:       st,
+		StateDir:    filepath.Join(*dataDir, "tsnet"),
+		ControlHost: *controlHost,
+		SitePrefix:  *prefix,
+		AuthKey:     os.Getenv("TS_AUTHKEY"),
+		Capability:  *capability,
+		AllowUsers:  users,
+		MaxUpload:   *maxUpload << 20,
+		Verbose:     *verbose,
+	})
+	return srv.Run(ctx)
+}
+
+func clientFlags(name string) (*flag.FlagSet, *string) {
+	fs := flag.NewFlagSet(name, flag.ExitOnError)
+	srv := fs.String("server", env("TSPAGES_SERVER", "https://pages"), "control plane URL (env TSPAGES_SERVER)")
+	return fs, srv
+}
+
+func deployCmd(ctx context.Context, args []string) error {
+	fs, srv := clientFlags("deploy")
+	site := fs.String("site", "", "site name (default: directory name)")
+	asJSON := fs.Bool("json", false, "print the result as JSON")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: tspages deploy [-site name] <dir>")
+	}
+	dir := fs.Arg(0)
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if *site == "" {
+		abs, _ := filepath.Abs(dir)
+		*site = strings.ToLower(filepath.Base(abs))
+	}
+	if !store.ValidName(*site) {
+		return fmt.Errorf("invalid site name %q (lowercase letters, digits and hyphens)", *site)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	log.SetFlags(0)
+	res, err := client.Deploy(ctx, *srv, *site, dir, client.SourceFromEnv())
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	fmt.Printf("deployed %s (%s)\n", res.Site, res.Deployment)
+	if res.URL != "" {
+		fmt.Println(res.URL)
+	}
+	if res.Warning != "" {
+		fmt.Fprintln(os.Stderr, "warning:", res.Warning)
+	}
+	return nil
+}
+
+func listCmd(ctx context.Context, args []string) error {
+	fs, srv := clientFlags("list")
+	_ = fs.Parse(args)
+	sites, err := client.List(ctx, *srv)
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "SITE\tDEPLOYMENT\tURL")
+	for _, s := range sites {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", s.Name, s.Deployment, s.URL)
+	}
+	return tw.Flush()
+}
+
+func deleteCmd(ctx context.Context, args []string) error {
+	fs, srv := clientFlags("delete")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: tspages delete <site>")
+	}
+	if err := client.Delete(ctx, *srv, fs.Arg(0)); err != nil {
+		return err
+	}
+	fmt.Println("deleted", fs.Arg(0))
+	return nil
+}

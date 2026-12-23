@@ -1,0 +1,16 @@
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/tspages ./cmd/tspages
+
+# Runs as root so bind-mounted data dirs (e.g. on Synology) are writable.
+# tsnet is userspace networking: no NET_ADMIN or /dev/net/tun needed.
+FROM gcr.io/distroless/static-debian12
+COPY --from=build /out/tspages /usr/local/bin/tspages
+VOLUME /data
+ENV TSPAGES_DATA=/data
+ENTRYPOINT ["/usr/local/bin/tspages"]
+CMD ["serve"]
