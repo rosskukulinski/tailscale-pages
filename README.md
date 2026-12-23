@@ -281,7 +281,7 @@ Tracked as [issues](https://github.com/rosskukulinski/tailscale-pages/issues).
 waiting on a design call (see [AGENTS.md](AGENTS.md)).
 
 - [x] GitHub Action with PR previews
-- [ ] `tspages rollback` ([#1](https://github.com/rosskukulinski/tailscale-pages/issues/1))
+- [x] `tspages rollback` ([#1](https://github.com/rosskukulinski/tailscale-pages/issues/1))
 - [ ] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tailscale-pages/issues/2))
 - [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tailscale-pages/issues/3))
 - [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tailscale-pages/issues/4))
