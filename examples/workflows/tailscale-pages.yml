@@ -49,6 +49,8 @@ jobs:
   cleanup-preview:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
     runs-on: ubuntu-latest
+    permissions:
+      deployments: write # mark the PR's "preview" deployment inactive
     steps:
       - uses: rosskukulinski/tailscale-pages@v0
         with:

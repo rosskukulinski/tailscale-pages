@@ -34,6 +34,16 @@ inputs:
   tags:
     description: Tags for the ephemeral runner node.
     default: tag:ci
+  github-token:
+    description: >-
+      Token used on delete to mark the PR's GitHub deployments inactive.
+      Needs the deployments: write permission.
+    default: ${{ github.token }}
+  environment:
+    description: >-
+      GitHub environment whose deployments for the PR's branch are marked
+      inactive when a preview is deleted.
+    default: preview
 
 outputs:
   page_url:
@@ -66,4 +76,6 @@ runs:
         INPUT_SITE: ${{ inputs.site }}
         INPUT_PREVIEW: ${{ inputs.preview }}
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
       run: '"$GITHUB_ACTION_PATH/scripts/action.sh"'

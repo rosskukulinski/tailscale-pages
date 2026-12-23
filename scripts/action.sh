@@ -51,6 +51,37 @@ resp="$(mktemp)"
 trap 'rm -f "$resp"' EXIT
 api_error() { jq -r '.error // empty' "$resp" 2>/dev/null || true; }
 
+# --- GitHub deployments ------------------------------------------------------
+# Once a preview is gone, mark the PR's deployments in the environment
+# inactive so GitHub stops linking to a dead hostname. For pull_request
+# events GitHub records environment deployments against the head branch.
+# Failures only warn: the site itself is already deleted.
+deactivate_deployments() {
+  local env="${INPUT_ENVIRONMENT:-preview}" token="${INPUT_GITHUB_TOKEN:-}"
+  local api="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-}/deployments"
+  if [[ -z $token ]]; then
+    echo "::warning::no github-token; not marking $env deployments for $ref inactive"
+    return 0
+  fi
+  local hdr=(-H "Authorization: Bearer $token" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+  local query ids id code
+  query="$(jq -rn --arg env "$env" --arg ref "$ref" '"environment=\($env|@uri)&ref=\($ref|@uri)&per_page=100"')"
+  code="$(curl -sS -o "$resp" -w '%{http_code}' "${hdr[@]}" "$api?$query")" || code=000
+  if [[ $code != 2* ]] || ! ids="$(jq -r '.[].id' "$resp" 2>/dev/null)"; then
+    echo "::warning::could not list $env deployments for $ref (HTTP $code); is deployments: write granted?"
+    return 0
+  fi
+  for id in $ids; do
+    code="$(curl -sS -o "$resp" -w '%{http_code}' -X POST "${hdr[@]}" \
+      -d '{"state":"inactive"}' "$api/$id/statuses")" || code=000
+    if [[ $code == 2* ]]; then
+      echo "Marked deployment $id ($env, $ref) inactive"
+    else
+      echo "::warning::could not mark deployment $id inactive (HTTP $code)"
+    fi
+  done
+}
+
 case "${INPUT_COMMAND:-deploy}" in
 deploy)
   [[ -d $INPUT_PATH ]] || die "path '$INPUT_PATH' is not a directory (did the build step run?)"
@@ -94,6 +125,7 @@ delete)
     404) echo "::notice::$site does not exist; nothing to delete" ;;
     *) die "delete failed (HTTP $code): $(api_error)" ;;
   esac
+  [[ -z $pr ]] || deactivate_deployments
   ;;
 
 *) die "command must be deploy or delete" ;;
