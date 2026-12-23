@@ -4,9 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rosskukulinski/tailscale-pages/internal/archive"
 )
@@ -151,5 +154,127 @@ func TestValidName(t *testing.T) {
 		if got := ValidName(name); got != want {
 			t.Errorf("ValidName(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// deployN deploys n versions of site docs, returning their IDs oldest first.
+func deployN(t *testing.T, st *Store, n int) []string {
+	t.Helper()
+	var ids []string
+	for i := range n {
+		// IDs have millisecond resolution; keep them in deploy order.
+		time.Sleep(2 * time.Millisecond)
+		src := writeTree(t, map[string]string{"index.html": fmt.Sprintf("v%d", i+1)})
+		id, err := st.Deploy("docs", pack(t, src), &Meta{Ref: fmt.Sprintf("v%d", i+1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func currentID(t *testing.T, st *Store) string {
+	t.Helper()
+	cur, err := st.Current("docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Base(cur)
+}
+
+func TestDeployments(t *testing.T) {
+	st := &Store{Root: t.TempDir(), Keep: 3}
+	if _, err := st.Deployments("docs"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Deployments of missing site: err = %v, want ErrNotFound", err)
+	}
+	ids := deployN(t, st, 4)
+	deps, err := st.Deployments("docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ids[3], ids[2], ids[1]} // newest first, oldest pruned
+	if len(deps) != len(want) {
+		t.Fatalf("got %d deployments, want %d", len(deps), len(want))
+	}
+	for i, d := range deps {
+		if d.ID != want[i] {
+			t.Errorf("deps[%d].ID = %s, want %s", i, d.ID, want[i])
+		}
+		if d.Current != (i == 0) {
+			t.Errorf("deps[%d].Current = %v", i, d.Current)
+		}
+		if d.CreatedAt.IsZero() || time.Since(d.CreatedAt) > time.Minute {
+			t.Errorf("deps[%d].CreatedAt = %v", i, d.CreatedAt)
+		}
+		if d.Meta == nil || d.Meta.Ref == "" {
+			t.Errorf("deps[%d].Meta = %+v", i, d.Meta)
+		}
+	}
+}
+
+func TestRollbackExplicitID(t *testing.T) {
+	st := &Store{Root: t.TempDir(), Keep: 3}
+	ids := deployN(t, st, 3)
+	got, err := st.Rollback("docs", ids[0])
+	if err != nil || got != ids[0] {
+		t.Fatalf("Rollback = %q, %v; want %q", got, err, ids[0])
+	}
+	if cur := currentID(t, st); cur != ids[0] {
+		t.Fatalf("current = %s, want %s", cur, ids[0])
+	}
+	if deps, _ := st.Deployments("docs"); len(deps) != 3 {
+		t.Fatalf("rollback changed the number of deployments to %d", len(deps))
+	}
+	// Forward again to the newest.
+	if _, err := st.Rollback("docs", ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if cur := currentID(t, st); cur != ids[2] {
+		t.Fatalf("current = %s, want %s", cur, ids[2])
+	}
+}
+
+func TestRollbackDefaultPrevious(t *testing.T) {
+	st := &Store{Root: t.TempDir(), Keep: 3}
+	ids := deployN(t, st, 3)
+	for _, want := range []string{ids[1], ids[0]} {
+		got, err := st.Rollback("docs", "")
+		if err != nil || got != want {
+			t.Fatalf("Rollback = %q, %v; want %q", got, err, want)
+		}
+		if cur := currentID(t, st); cur != want {
+			t.Fatalf("current = %s, want %s", cur, want)
+		}
+	}
+	if _, err := st.Rollback("docs", ""); !errors.Is(err, ErrNoPrevious) {
+		t.Fatalf("Rollback past oldest: err = %v, want ErrNoPrevious", err)
+	}
+}
+
+func TestRollbackUnknownID(t *testing.T) {
+	st := &Store{Root: t.TempDir(), Keep: 3}
+	ids := deployN(t, st, 2)
+	for _, id := range []string{"20000101-000000.000-abcdef", "../../etc", ".incoming-x"} {
+		if _, err := st.Rollback("docs", id); !errors.Is(err, ErrDeploymentNotFound) {
+			t.Errorf("Rollback(%q): err = %v, want ErrDeploymentNotFound", id, err)
+		}
+	}
+	if cur := currentID(t, st); cur != ids[1] {
+		t.Fatalf("current changed to %s", cur)
+	}
+	if _, err := st.Rollback("nosuch", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Rollback of missing site: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestRollbackSingleDeployment(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	ids := deployN(t, st, 1)
+	if _, err := st.Rollback("docs", ""); !errors.Is(err, ErrNoPrevious) {
+		t.Fatalf("err = %v, want ErrNoPrevious", err)
+	}
+	if cur := currentID(t, st); cur != ids[0] {
+		t.Fatalf("current changed to %s", cur)
 	}
 }

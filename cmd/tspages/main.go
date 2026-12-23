@@ -4,6 +4,8 @@
 //	tspages deploy [flags] <dir>           publish a directory as a site
 //	tspages list   [flags]                 list sites
 //	tspages delete [flags] <site>          remove a site
+//	tspages deployments [flags] <site>     list a site's retained deployments
+//	tspages rollback [flags] <site> [id]   make a retained deployment live
 package main
 
 import (
@@ -47,6 +49,10 @@ func main() {
 		err = listCmd(ctx, args)
 	case "delete", "rm":
 		err = deleteCmd(ctx, args)
+	case "deployments":
+		err = deploymentsCmd(ctx, args)
+	case "rollback":
+		err = rollbackCmd(ctx, args)
 	case "version", "-v", "--version":
 		fmt.Println("tspages", version)
 	case "-h", "--help", "help":
@@ -69,6 +75,11 @@ Usage:
   tspages deploy [flags] <dir>    publish <dir> as a site
   tspages list   [flags]          list sites
   tspages delete [flags] <site>   remove a site
+  tspages deployments [flags] <site>
+                                  list a site's retained deployments
+  tspages rollback [flags] <site> [id]
+                                  make a retained deployment live again
+                                  (default: the one before the current)
   tspages version                 print the version
 
 Run "tspages <command> -h" for flags.
@@ -190,5 +201,52 @@ func deleteCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Println("deleted", fs.Arg(0))
+	return nil
+}
+
+func deploymentsCmd(ctx context.Context, args []string) error {
+	fs, srv := clientFlags("deployments")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: tspages deployments <site>")
+	}
+	deps, err := client.Deployments(ctx, *srv, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "\tDEPLOYMENT\tCREATED\tCOMMIT\tREF\tBY")
+	for _, d := range deps {
+		mark := ""
+		if d.Current {
+			mark = "*"
+		}
+		var commit, ref, by string
+		if m := d.Meta; m != nil {
+			commit, ref, by = m.ShortCommit(), m.Ref, m.DeployedBy
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", mark, d.ID,
+			d.CreatedAt.Local().Format("2006-01-02 15:04:05 MST"), commit, ref, by)
+	}
+	return tw.Flush()
+}
+
+func rollbackCmd(ctx context.Context, args []string) error {
+	fs, srv := clientFlags("rollback")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		return fmt.Errorf("usage: tspages rollback <site> [deployment]")
+	}
+	res, err := client.Rollback(ctx, *srv, fs.Arg(0), fs.Arg(1))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("rolled back %s to %s\n", res.Site, res.Deployment)
+	if res.URL != "" {
+		fmt.Println(res.URL)
+	}
+	if res.Warning != "" {
+		fmt.Fprintln(os.Stderr, "warning:", res.Warning)
+	}
 	return nil
 }
