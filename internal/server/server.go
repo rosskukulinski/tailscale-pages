@@ -186,6 +186,7 @@ func redirectHTTPS(fqdn string) http.Handler {
 // TODO: this holds s.mu while the node comes up; use per-site singleflight
 // if deploys of different new sites need to run concurrently.
 func (s *Server) ensureSite(name string) (*node, error) {
+	s.shareControlACMEAccount(s.cfg.SitePrefix + name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if n, ok := s.sites[name]; ok {
