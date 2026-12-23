@@ -8,7 +8,8 @@
 #             newer than every tag, on origin/main, no replace directive).
 #   gates     ci.yml (make lint, make test, docker build), via workflow_call.
 #   binaries  scripts/dist.sh: four static tarballs + checksums.txt, the
-#             linux/amd64 one smoke-tested; provenance attested.
+#             linux/amd64 one smoke-tested, and install.sh; provenance
+#             attested.
 #   image     ghcr.io/<repo>:<version> and :<major>.<minor>, linux/amd64 +
 #             linux/arm64; provenance attested and pushed to the registry.
 #   release   drafts the release with notes generated from merged PRs,
@@ -93,6 +94,7 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/checksums.txt
+            dist/install.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -171,10 +173,10 @@ jobs:
           case "$TAG" in *-*) pre=--prerelease ;; esac
           gh release view "$TAG" >/dev/null 2>&1 ||
             gh release create "$TAG" --draft $pre --verify-tag --title "$TAG" --generate-notes
-          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
+          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt dist/install.sh --clobber
       - name: Verify the build provenance of the uploaded files
         run: |
-          for f in dist/*.tar.gz dist/checksums.txt; do
+          for f in dist/*.tar.gz dist/checksums.txt dist/install.sh; do
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
           done
       - name: Summary

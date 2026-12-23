@@ -1,7 +1,15 @@
-# When a release is published (by hand, from release.yml's draft), point
-# the action's major tag at it, so `uses: rosskukulinski/tspages@v0`
-# picks it up, and move the image's :X.Y and :latest tags to it.
-# Pre-releases leave both alone.
+# When a release is published (by hand, from release.yml's draft):
+#
+#   major-tag   points the action's major tag at it, so
+#               `uses: rosskukulinski/tspages@v0` picks it up.
+#   image-tags  moves the image's :X.Y and :latest tags to it.
+#   homebrew    writes Formula/tspages.rb in rosskukulinski/homebrew-tap
+#               (scripts/brew-formula.sh), so `brew install
+#               rosskukulinski/tap/tspages` gets it. Pushes with the
+#               HOMEBREW_TAP_DEPLOY_KEY secret, a write deploy key on the
+#               tap repo; without the secret the job warns and skips.
+#
+# Pre-releases change none of them.
 name: release-published
 
 on:
@@ -61,3 +69,46 @@ jobs:
           [ -n "$digest" ] || { echo "no image $IMAGE:$version"; exit 1; }
           docker buildx imagetools create -t "$IMAGE:$minor" -t "$IMAGE:latest" "$IMAGE@$digest"
           echo "$IMAGE:$minor and :latest -> $version ($digest)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  homebrew:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HAS_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+    steps:
+      - if: env.HAS_KEY != 'true'
+        run: echo "::warning::HOMEBREW_TAP_DEPLOY_KEY is not set; the Homebrew tap was not updated for $TAG"
+      - if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          path: src
+      - if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rosskukulinski/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Write the formula from the release's attested checksums
+        if: env.HAS_KEY == 'true'
+        run: |
+          gh release download "$TAG" -p checksums.txt -D "$RUNNER_TEMP"
+          gh attestation verify "$RUNNER_TEMP/checksums.txt" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          mkdir -p tap/Formula
+          sh src/scripts/brew-formula.sh "$TAG" "$RUNNER_TEMP/checksums.txt" >tap/Formula/tspages.rb
+      - name: Push to the tap
+        if: env.HAS_KEY == 'true'
+        working-directory: tap
+        run: |
+          git add Formula/tspages.rb
+          if git diff --cached --quiet; then echo "Formula/tspages.rb is already at $TAG"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "tspages $TAG"
+          git push origin HEAD
+          echo "homebrew-tap: Formula/tspages.rb -> $TAG" | tee -a "$GITHUB_STEP_SUMMARY"

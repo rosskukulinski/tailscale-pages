@@ -14,8 +14,10 @@ Go binary.
      (skipped locally if not installed; required in CI), check-secrets.
    - `make test`: `go test -race -count=1 ./...`.
 2. `internal/server/action_test.go` drives `scripts/action.sh` (the GitHub
-   Action) against a stand-in control plane. Change the action's behaviour
-   there, not only in the script.
+   Action) against a stand-in control plane, and `scripts/scripts_test.go`
+   drives `scripts/install.sh` against a stand-in releases page and checks
+   `scripts/brew-formula.sh`. Change their behaviour in the tests too, not
+   only in the scripts.
 3. Nothing in CI starts a real tsnet node. If you change node startup,
    shutdown, certs or `WhoIs` auth, or bump `tailscale.com`, say in the PR
    how you checked it on a real tailnet (`make run`, deploy a site).
@@ -36,6 +38,9 @@ change what tspages builds against.
 - `internal/audit`: `<data>/audit.jsonl`, one line per successful deploy,
   rollback or delete. Append-only, never pruned.
 - `cmd/tspages`: the CLI. `action.yml` + `scripts/action.sh`: the Action.
+- `scripts/install.sh` (the `curl | sh` installer, attached to each
+  release) and `scripts/brew-formula.sh` (the Homebrew formula,
+  pushed to `rosskukulinski/homebrew-tap` on publish).
 
 ## Labels
 
@@ -97,11 +102,13 @@ stop. Swap the label for `needs-decision` and comment with the question.
    reruns the check and CI's gates, builds the tarballs (`scripts/dist.sh`,
    which smoke-tests the linux/amd64 binary) and the image, attests both,
    pushes `ghcr.io/rosskukulinski/tspages:X.Y.Z` (only that tag),
-   and attaches the tarballs to a **draft** release.
-4. Review the draft (notes, assets) and publish it. Publishing moves the
-   action's major tag (`v0`) and the image's `:X.Y` and `:latest` to the
-   release (`release-published.yml`), using the digest already pushed.
-   Pre-releases (`vX.Y.Z-rc.1`) move none of them.
+   and attaches the tarballs and `install.sh` to a **draft** release.
+4. Review the draft (notes, assets) and publish it. Publishing
+   (`release-published.yml`) moves the action's major tag (`v0`) and the
+   image's `:X.Y` and `:latest` to the release, using the digest already
+   pushed, and writes the new formula to `rosskukulinski/homebrew-tap`.
+   `brew install` and `install.sh` (which follows `releases/latest`) both
+   pick it up then. Pre-releases (`vX.Y.Z-rc.1`) change none of them.
 
 Anyone can verify an artifact:
 `gh attestation verify tspages_X.Y.Z_linux_amd64.tar.gz -R rosskukulinski/tspages`
