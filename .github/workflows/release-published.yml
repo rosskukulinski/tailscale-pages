@@ -1,0 +1,32 @@
+# When a release is published (by hand, from release.yml's draft), point
+# the action's major tag at it, so `uses: rosskukulinski/tailscale-pages@v0`
+# picks it up. Pre-releases leave the major tag alone.
+name: release-published
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  major-tag:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Move the major tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
+          major=${TAG%%.*}
+          git tag -f "$major" "$TAG^{commit}"
+          git push -f origin "refs/tags/$major"
+          echo "$major -> $TAG ($(git rev-parse --short "$TAG^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"

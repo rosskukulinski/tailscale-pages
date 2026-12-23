@@ -1,0 +1,53 @@
+# Dependency updates (the tailworks setup, trimmed). Every ecosystem runs
+# weekly on Monday and folds its minor and patch bumps into one grouped PR;
+# major bumps come one per PR. Each PR must pass ci.yml like any other.
+# Dependabot labels its PRs `dependencies` (and the ecosystem), which puts
+# them under "Dependencies" in the release notes (.github/release.yml).
+#
+#   tailscale.com and github.com/tailscale/* get their own group: tsnet is
+#   the product here, so a bump deserves its own PR and a manual check
+#   against a real tailnet (`make run`, deploy a site) before merging.
+#   go.mod follows tagged releases only, never a -pre.
+# Security updates (Dependabot alerts) ignore the schedule.
+version: 2
+updates:
+  # SHA-pinned actions in .github/workflows and the root action.yml:
+  # Dependabot bumps the SHA and its "# vX.Y.Z" comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # The Dockerfile's base images (golang, distroless).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      images:
+        update-types: [minor, patch]
+
+  # Go: the main module, and tools/ (staticcheck and govulncheck for make lint).
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /tools
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      tailscale:
+        patterns:
+          - tailscale.com
+          - github.com/tailscale/*
+      go-minor-patch:
+        update-types: [minor, patch]
+        exclude-patterns:
+          - tailscale.com
+          - github.com/tailscale/*

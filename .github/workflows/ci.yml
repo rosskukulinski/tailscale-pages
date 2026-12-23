@@ -1,21 +1,81 @@
-name: CI
+# CI: the hermetic gates, on every PR and push to main. release.yml calls
+# this same workflow (workflow_call) as its gates, so a tag is held to what
+# a PR is.
+#
+#   lint    `make lint`: gofmt, go vet, staticcheck, govulncheck,
+#           shellcheck, check-secrets.
+#   test    `make test`: go test -race -count=1 ./...
+#   docker  builds the image for both platforms (no push), so a Dockerfile
+#           break shows up on the PR, not on the tag.
+#   ci-ok   needs all of them. Make it the one required check in branch
+#           protection, so adding or renaming a job never needs a settings
+#           change (add it to ci-ok's needs, though).
+#
+# Actions are pinned by SHA with a "# vX.Y.Z" comment; Dependabot bumps both.
+name: ci
+
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+# github.workflow is the caller's name under workflow_call ("release"), so a
+# release's gates never share a group with a PR's or main's CI run.
+concurrency:
+  group: ${{ github.workflow }}-gates-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - run: go vet ./...
-      - run: go test -race ./...
-      - run: shellcheck scripts/*.sh
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: VERSION=ci
+
+  ci-ok:
+    if: always()
+    needs: [lint, test, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: every gate passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

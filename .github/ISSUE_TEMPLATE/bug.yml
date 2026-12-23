@@ -1,0 +1,59 @@
+name: Bug report
+description: tspages or the GitHub Action did something wrong.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go through a [private advisory](https://github.com/rosskukulinski/tailscale-pages/security/advisories/new), not an issue.
+        Don't paste auth keys, OAuth secrets or your tailnet's name; `tailnet-name.ts.net` is fine.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Which part
+      options:
+        - tspages serve (control plane or a site)
+        - tspages deploy / CLI
+        - GitHub Action (action.yml)
+        - Docker image
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The exact command or workflow step
+      description: What you ran (or the workflow YAML), and its output.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: tspages version
+      description: Output of `tspages version`, or the image tag / action ref.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - release binary
+        - Docker / compose
+        - built from source
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server logs
+      description: The `tspages serve` log around the failure, if you have it.
+      render: text

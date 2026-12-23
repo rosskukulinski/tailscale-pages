@@ -1,0 +1,15 @@
+#!/bin/sh
+# Refuse a commit whose staged changes add something shaped like a
+# credential: the shapes scripts/check-secrets.sh checks the whole tree for
+# (make lint). Install with `make hooks` (hooks don't travel with clones;
+# re-run it when this file changes).
+added=$(git diff --cached -U0 -- . ':!scripts/check-secrets.sh' ':!scripts/pre-commit' | grep '^+' | grep -v '^+++')
+refuse() { echo "pre-commit: refusing to commit $1" >&2; exit 1; }
+has() { printf '%s\n' "$added" | grep -qE -e "$1"; }
+has 'tskey-(auth|client|api)-[A-Za-z0-9]{8,}-[A-Za-z0-9]{20,}' && refuse "a Tailscale key"
+has '-----BEGIN [A-Z ]*PRIVATE KEY-----' && refuse "a private key"
+has 'gh[opsur]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}' && refuse "a GitHub token"
+printf '%s\n' "$added" | grep -E 'AKIA[0-9A-Z]{16}' | grep -qvE 'AKIA[0-9A-Z]{9}EXAMPLE' && refuse "an AWS access key ID"
+has 'npm_[A-Za-z0-9]{36}' && refuse "an npm token"
+has 'xox[baprs]-[A-Za-z0-9-]+' && refuse "a Slack token"
+exit 0
