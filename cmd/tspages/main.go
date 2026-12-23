@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -96,13 +97,33 @@ func env(key, def string) string {
 	return def
 }
 
+// envBool parses env var key as a bool (1, t, true, 0, f, false, ...).
+// Unset is false; any other value is an error, so a typo can't silently
+// turn a security setting off.
+func envBool(key string) (bool, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s: invalid boolean %q", key, v)
+	}
+	return b, nil
+}
+
 func serveCmd(ctx context.Context, args []string) error {
+	requireViewDefault, err := envBool("TSPAGES_REQUIRE_VIEW_GRANT")
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dataDir := fs.String("data", env("TSPAGES_DATA", "./data"), "data directory (sites + tsnet state)")
 	controlHost := fs.String("hostname", env("TSPAGES_HOSTNAME", "pages"), "tailnet hostname of the control plane")
 	prefix := fs.String("site-prefix", env("TSPAGES_SITE_PREFIX", ""), "prefix for site hostnames (e.g. \"pages-\")")
 	capability := fs.String("capability", env("TSPAGES_CAPABILITY", defaultCapability), "grant capability that authorizes deploys")
 	allowUsers := fs.String("allow-users", env("TSPAGES_ALLOW_USERS", ""), "comma-separated login names always allowed to deploy")
+	requireView := fs.Bool("require-view-grant", requireViewDefault, "serve a site only to callers with a matching \"view\" grant of -capability; others get 403")
 	keep := fs.Int("keep", 3, "deployments to retain per site")
 	maxUpload := fs.Int64("max-upload-mb", 512, "max compressed upload size in MiB")
 	verbose := fs.Bool("verbose", false, "log tsnet internals")
@@ -149,17 +170,21 @@ func serveCmd(ctx context.Context, args []string) error {
 			}).Run(ctx)
 		}
 	}
+	if *requireView {
+		log.Printf("sites require a view grant of %s", *capability)
+	}
 	srv := server.New(server.Config{
-		Store:       st,
-		StateDir:    filepath.Join(*dataDir, "tsnet"),
-		ControlHost: *controlHost,
-		SitePrefix:  *prefix,
-		AuthKey:     os.Getenv("TS_AUTHKEY"),
-		Capability:  *capability,
-		AllowUsers:  users,
-		MaxUpload:   *maxUpload << 20,
-		Verbose:     *verbose,
-		BranchSync:  branchSync,
+		Store:            st,
+		StateDir:         filepath.Join(*dataDir, "tsnet"),
+		ControlHost:      *controlHost,
+		SitePrefix:       *prefix,
+		AuthKey:          os.Getenv("TS_AUTHKEY"),
+		Capability:       *capability,
+		AllowUsers:       users,
+		MaxUpload:        *maxUpload << 20,
+		Verbose:          *verbose,
+		RequireViewGrant: *requireView,
+		BranchSync:       branchSync,
 	})
 	return srv.Run(ctx)
 }

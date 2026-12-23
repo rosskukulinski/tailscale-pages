@@ -51,7 +51,7 @@ func TestRollbackSwitchesServedContent(t *testing.T) {
 	v1 := deploySite(t, st, "docs", "version one")
 	deploySite(t, st, "docs", "version two")
 
-	site := httptest.NewServer(siteHandler(st, "docs"))
+	site := httptest.NewServer(siteHandler(st, "docs", nil))
 	defer site.Close()
 	if _, body := get(t, site.URL+"/"); body != "version two" {
 		t.Fatalf("before rollback: %q", body)

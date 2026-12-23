@@ -16,9 +16,14 @@ import (
 
 // siteHandler serves the live deployment of one site with GitHub Pages-like
 // semantics: /foo/ -> foo/index.html, /foo -> foo.html, and a custom
-// 404.html when present.
-func siteHandler(st *store.Store, name string) http.Handler {
+// 404.html when present. A non-nil gate must allow each request first;
+// otherwise the caller gets a bare 403.
+func siteHandler(st *store.Store, name string, gate *viewGate) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gate != nil && !gate.allow(r) {
+			forbidden(w)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
