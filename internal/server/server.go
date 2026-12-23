@@ -271,7 +271,14 @@ func (n *node) close() {
 
 func redirectHTTPS(fqdn string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://"+fqdn+r.URL.RequestURI(), http.StatusMovedPermanently)
+		// Built field by field, not by concatenating RequestURI: an opaque
+		// request target (x:@evil.example/) would otherwise put text
+		// after the host and send the browser elsewhere.
+		u := url.URL{Scheme: "https", Host: fqdn, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
+		if !strings.HasPrefix(u.Path, "/") {
+			u.Path, u.RawPath = "/"+u.Path, ""
+		}
+		http.Redirect(w, r, u.String(), http.StatusMovedPermanently)
 	})
 }
 

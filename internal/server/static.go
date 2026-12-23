@@ -4,6 +4,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -67,11 +68,7 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Ma
 	}
 	if fi, err := fs.Stat(fsys, name); err == nil && fi.IsDir() {
 		if !rewritten && !strings.HasSuffix(r.URL.Path, "/") {
-			target := r.URL.Path + "/"
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			http.Redirect(w, r, dirRedirect(name, r.URL.RawQuery), http.StatusMovedPermanently)
 			return
 		}
 		name = path.Join(name, "index.html")
@@ -95,6 +92,20 @@ func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Ma
 	}
 	custom(w.Header())
 	http.NotFound(w, r)
+}
+
+// dirRedirect is the Location for a directory requested without its
+// trailing slash: name (cleaned, relative to the site root, "." for the
+// root) as an escaped absolute path ending in /, then rawQuery. It is
+// built from the cleaned path, never the raw request path, so it can't
+// start with // or /\ and name another host.
+func dirRedirect(name, rawQuery string) string {
+	p := "/"
+	if name != "." {
+		p = "/" + name + "/"
+	}
+	u := url.URL{Path: p, RawQuery: rawQuery}
+	return u.String()
 }
 
 // requestPath is the cleaned request path, keeping a trailing slash, as
