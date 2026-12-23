@@ -38,6 +38,11 @@ type Config struct {
 	AllowUsers  []string // login names always allowed to deploy (bootstrap)
 	MaxUpload   int64    // max compressed upload size
 	Verbose     bool     // include tsnet backend logs
+
+	// BranchSync, if set, runs once the control plane is up and must return
+	// when ctx is done. It calls deployed after deploying a site, which
+	// starts the site's node as an API deploy would.
+	BranchSync func(ctx context.Context, deployed func(site string))
 }
 
 // Server is the tspages daemon.
@@ -86,7 +91,16 @@ func (s *Server) Run(ctx context.Context) error {
 		log.Printf("site %s: https://%s", site.Name, n.fqdn)
 	}
 
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		if s.cfg.BranchSync != nil {
+			s.cfg.BranchSync(ctx, s.siteDeployed)
+		}
+	}()
+
 	<-ctx.Done()
+	<-syncDone
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, n := range s.sites {
@@ -169,6 +183,13 @@ func (s *Server) ensureSite(name string) (*node, error) {
 	}
 	s.sites[name] = n
 	return n, nil
+}
+
+// siteDeployed brings up the node for a site deployed outside the API.
+func (s *Server) siteDeployed(name string) {
+	if _, err := s.ensureSite(name); err != nil {
+		log.Printf("site %s: deployed, but its tailnet node failed to start: %v", name, err)
+	}
 }
 
 // removeSite logs the site's node out of the tailnet (which removes the
