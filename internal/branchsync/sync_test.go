@@ -213,6 +213,75 @@ func TestLiveSHANotRedeployedAfterRestart(t *testing.T) {
 	}
 }
 
+// A rollback pins a branch-managed site: the poller doesn't redeploy the
+// head it already deployed, even after a restart, until the head moves.
+func TestRollbackPinsUntilHeadMoves(t *testing.T) {
+	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	ctx := context.Background()
+	w := &watcher{s: s, site: s.Sites[0]}
+	gh.set(sha1, map[string]string{"index.html": "v1"})
+	if err := w.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond) // IDs have millisecond resolution
+	gh.set(sha2, map[string]string{"index.html": "v2"})
+	if err := w.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.Rollback("docs", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := w.poll(ctx); err != nil { // same process: cached ETag
+		t.Fatal(err)
+	}
+	restarted := &watcher{s: s, site: s.Sites[0]} // no ETag
+	if err := restarted.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLive(t, s.Store, "docs", "index.html"); got != "v1" {
+		t.Fatalf("after rollback and restart, index.html = %q, want v1", got)
+	}
+	if len(*deployed) != 2 {
+		t.Fatalf("deployed callback = %v", *deployed)
+	}
+
+	const sha3 = "3333333333333333333333333333333333333333"
+	time.Sleep(2 * time.Millisecond)
+	gh.set(sha3, map[string]string{"index.html": "v3"})
+	if err := restarted.poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLive(t, s.Store, "docs", "index.html"); got != "v3" {
+		t.Fatalf("after the head moved, index.html = %q, want v3", got)
+	}
+}
+
+// Changing only the path redeploys the same head, and the path is recorded.
+func TestPathChangeRedeploys(t *testing.T) {
+	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	ctx := context.Background()
+	gh.set(sha1, map[string]string{"index.html": "root", "out/index.html": "sub"})
+	if err := (&watcher{s: s, site: s.Sites[0]}).poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	s.Sites[0].Path = "out" // edited sites.yaml, then restarted
+	if err := (&watcher{s: s, site: s.Sites[0]}).poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLive(t, s.Store, "docs", "index.html"); got != "sub" {
+		t.Fatalf("index.html = %q, want sub", got)
+	}
+	sites, _ := s.Store.Sites()
+	if m := sites[0].Meta; m == nil || m.Path != "out" || m.Commit != sha1 {
+		t.Fatalf("meta = %+v", m)
+	}
+	if len(*deployed) != 2 {
+		t.Fatalf("deployed callback = %v", *deployed)
+	}
+}
+
 func TestSubdirectory(t *testing.T) {
 	gh, s, _ := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages", Path: "site/out"})
 	gh.set(sha1, map[string]string{

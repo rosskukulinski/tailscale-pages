@@ -79,6 +79,7 @@ type Meta struct {
 	Commit     string `json:"commit,omitempty"`
 	Ref        string `json:"ref,omitempty"`
 	RunURL     string `json:"run_url,omitempty"`
+	Path       string `json:"path,omitempty"` // subdirectory of the commit deployed from a branch (sites.yaml)
 }
 
 // CommitURL links to the deployed commit when the source is known.

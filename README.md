@@ -474,8 +474,20 @@ and deploys it like an API deploy: `index.html` must be at the root, the
 commit, branch and repo link are recorded, the deployer shows as
 `branch-sync`, and the site's node comes up. A head that is already live (per
 the stored deployment metadata) is not redeployed, including after a
-restart. Errors are logged and retried on the next poll; one failing site
-doesn't affect the others.
+restart. The configured `path` is recorded too, so changing only `path` in
+`sites.yaml` redeploys the current head on the next restart. Errors are
+logged and retried on the next poll; one failing site doesn't affect the
+others.
+
+**The branch is the source of truth.** For a site listed in `sites.yaml`,
+API deploys and deletes (`tspages deploy`, `tspages delete` and the GitHub
+Action) are refused with `409 Conflict` and a message naming the repo and branch, e.g.
+`site docs is managed by sites.yaml (repo octo-org/docs, branch gh-pages)`.
+Push to the branch instead, or remove the site from `sites.yaml` and
+restart to manage it by hand. `tspages rollback` still works, for
+emergencies: the rolled-back deployment stays live, across restarts, until
+the branch's head next moves, when the new head is deployed. The server
+doesn't redeploy a head it has already deployed.
 
 **Private repos:** create a fine-grained personal access token with
 read-only **Contents** access to the repos and set `TSPAGES_GITHUB_TOKEN` in
@@ -489,10 +501,6 @@ public repos) or raise `-poll-interval`.
 - Polling, not webhooks: a push goes live within one interval.
 - Git LFS files and submodules are not included in GitHub's tarballs;
   symlinks are skipped.
-- The branch is the source of truth. An API deploy, rollback or delete of a
-  branch site lasts until the branch's head next changes or the server
-  restarts, when the head is deployed again. Changing only `path` takes
-  effect on the next commit to the branch.
 
 ## API
 

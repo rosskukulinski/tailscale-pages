@@ -50,6 +50,11 @@ type Config struct {
 	// records it in the audit log and starts the site's node as an API
 	// deploy would.
 	BranchSync func(ctx context.Context, deployed func(site, deployment string, meta *store.Meta))
+
+	// ManagedBy, if set, describes where a branch-managed site comes from
+	// (e.g. "repo o/r, branch gh-pages"), or returns "" for other sites.
+	// API deploys and deletes of a managed site are refused with 409.
+	ManagedBy func(site string) string
 }
 
 // Server is the tspages daemon.
@@ -511,6 +516,9 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, err)
 		return
 	}
+	if s.refuseManaged(w, name, "deployed") {
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload)
 	meta := metaFromHeaders(r.Header)
 	meta.DeployedBy = who
@@ -594,6 +602,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, err)
 		return
 	}
+	if s.refuseManaged(w, name, "deleted") {
+		return
+	}
 	live := s.findDeployment(name, "")
 	s.removeSite(name)
 	if err := s.cfg.Store.Delete(name); errors.Is(err, store.ErrNotFound) {
@@ -606,6 +617,20 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	log.Printf("delete site=%s by=%s", name, who)
 	s.record(audit.ActionDelete, name, live.ID, who, live.Meta)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// refuseManaged writes a 409 and returns true if site is deployed from a
+// branch by sites.yaml, so it can't be deployed or deleted by hand.
+func (s *Server) refuseManaged(w http.ResponseWriter, site, verb string) bool {
+	if s.cfg.ManagedBy == nil {
+		return false
+	}
+	by := s.cfg.ManagedBy(site)
+	if by == "" {
+		return false
+	}
+	writeError(w, http.StatusConflict, fmt.Errorf("site %s is managed by sites.yaml (%s) and can't be %s through the API; push to the branch or edit sites.yaml (rollback still works)", site, by, verb))
+	return true
 }
 
 func (s *Server) validSiteName(name string) bool {
