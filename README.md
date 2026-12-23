@@ -97,11 +97,26 @@ to see what the server thinks you are.
 ## Run it
 
 ```sh
-cp .env.example .env    # fill in TS_AUTHKEY
-docker compose up -d --build
+TS_AUTHKEY=tskey-auth-... tspages serve -data ./data
 ```
 
-Or run it locally: `TS_AUTHKEY=... make run`.
+From a checkout, `TS_AUTHKEY=... make run` does the same. Settings come from
+flags or the environment; `.env.example` lists the common ones.
+
+Keep the data directory. It holds the sites and each node's tailnet state,
+and if you lose it every site re-registers as a new node.
+
+### Or in a container
+
+```sh
+cp .env.example .env    # fill in TS_AUTHKEY
+docker run -d --name tspages --restart unless-stopped \
+  --env-file .env -v "$PWD/data:/data" \
+  ghcr.io/rosskukulinski/tailscale-pages:0.1
+```
+
+No ports to publish: every node listens on the tailnet, not on the host.
+`:0.1` follows 0.1.x patch releases. Pin `:0.1.0` to stay on one release.
 
 ## Deploy
 
