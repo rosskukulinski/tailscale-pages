@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rosskukulinski/tailscale-pages/internal/rules"
 )
 
 const currentLink = "current"
@@ -189,6 +191,10 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "index.html")); err != nil {
 		return "", errors.New("deployment has no index.html at its root (did you deploy the right directory?)")
+	}
+	// A bad _headers or _redirects rejects the deploy, so it never goes live.
+	if m.Rules, err = rules.Load(os.DirFS(tmp)); err != nil {
+		return "", fmt.Errorf("deployment rejected: %w", err)
 	}
 	if err := writeManifest(tmpAssets, m); err != nil {
 		return "", err

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -260,5 +261,173 @@ func TestAcceptsGzip(t *testing.T) {
 		if got := acceptsGzip(ae); got != want {
 			t.Errorf("acceptsGzip(%q) = %v, want %v", ae, got, want)
 		}
+	}
+}
+
+func TestServeRedirectsAndHeaders(t *testing.T) {
+	js := strings.Repeat("console.log('hello');\n", 100)
+	st := &store.Store{Root: t.TempDir()}
+	deployFiles(t, st, map[string]string{
+		"index.html":             "home",
+		"404.html":               "custom 404",
+		"new.html":               "new page",
+		"app/index.html":         "spa shell",
+		"docs/index.html":        "docs index",
+		"assets/app-1a2b3c4d.js": js,
+		"_redirects": `
+/old            /new          301
+/new            /never
+/temp           /new
+/ext/*          https://example.com/:splat 308
+/app/*          /app/index.html 200
+/docs-alias     /docs 200
+/escape/*       /../../:splat 200
+/open/*         /:splat
+/hidden         /_redirects 200
+`,
+		"_headers": `
+/*
+  X-Frame-Options: DENY
+  ! X-Powered-By
+/assets/*
+  Cache-Control: public, max-age=60
+/new
+  Cache-Control: no-store
+  ! ETag
+/app/*
+  X-App: yes
+/missing
+  X-Missing: yes
+`,
+	})
+	h := siteHandler(st, "docs")
+
+	// Redirects run before files, and carry no _headers.
+	rec := serveGet(h, "/old?x=1")
+	if rec.Code != 301 || rec.Header().Get("Location") != "/new?x=1" || rec.Header().Get("X-Frame-Options") != "" {
+		t.Errorf("/old: %d Location %q X-Frame-Options %q", rec.Code, rec.Header().Get("Location"), rec.Header().Get("X-Frame-Options"))
+	}
+	if rec := serveGet(h, "/temp"); rec.Code != 302 || rec.Header().Get("Location") != "/new" {
+		t.Errorf("/temp: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := serveGet(h, "/ext/a/b"); rec.Code != 308 || rec.Header().Get("Location") != "https://example.com/a/b" {
+		t.Errorf("/ext: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// Redirects apply even where a file exists (new.html).
+	if rec := serveGet(h, "/new"); rec.Code != 302 || rec.Header().Get("Location") != "/never" {
+		t.Errorf("/new: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	// Placeholders never make the Location protocol-relative.
+	if rec := serveGet(h, "/open/%5C%5Cevil.example"); rec.Header().Get("Location") != "/%5C%5Cevil.example" {
+		t.Errorf("backslash open redirect: Location %q", rec.Header().Get("Location"))
+	}
+	if rec := serveGet(h, "/open/%2F%2Fevil.example"); rec.Header().Get("Location") != "/evil.example" {
+		t.Errorf("encoded open redirect: Location %q", rec.Header().Get("Location"))
+	}
+
+	// Rewrites serve another file with a 200, and _headers by request path.
+	rec = serveGet(h, "/app/settings/profile")
+	if rec.Code != 200 || rec.Body.String() != "spa shell" || rec.Header().Get("X-App") != "yes" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("rewrite: %d %q X-App %q", rec.Code, rec.Body.String(), rec.Header().Get("X-App"))
+	}
+	if rec := serveGet(h, "/docs-alias"); rec.Code != 200 || rec.Body.String() != "docs index" {
+		t.Errorf("rewrite to a directory: %d %q", rec.Code, rec.Body.String())
+	}
+	// Rewrites can't leave the site tree, or serve the rules files.
+	if rec := serveGet(h, "/escape/etc/passwd"); rec.Code != 404 || rec.Body.String() != "custom 404" {
+		t.Errorf("rewrite traversal: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := serveGet(h, "/hidden"); rec.Code != 404 {
+		t.Errorf("rewrite to _redirects: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// The rules files are never served.
+	for _, p := range []string{"/_headers", "/_redirects", "/./_headers", "/x/../_redirects"} {
+		if rec := serveGet(h, p); rec.Code != 404 || rec.Body.String() != "custom 404" {
+			t.Errorf("%s: %d %q", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// _headers override the default Cache-Control and can remove headers.
+	rec = serveGet(h, "/assets/app-1a2b3c4d.js", "Accept-Encoding", "gzip")
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("assets: Cache-Control %q", got)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" || rec.Header().Get("ETag") == "" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("assets: lost defaults: %v", rec.Header())
+	}
+	rec = serveGet(h, "/")
+	if rec.Body.String() != "home" || rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("/: %q %v", rec.Body.String(), rec.Header())
+	}
+	// Headers apply to not-found responses too.
+	rec = serveGet(h, "/missing")
+	if rec.Code != 404 || rec.Header().Get("X-Missing") != "yes" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("/missing: %d %v", rec.Code, rec.Header())
+	}
+}
+
+func TestServeHeadersUnsetETag(t *testing.T) {
+	st := &store.Store{Root: t.TempDir()}
+	deployFiles(t, st, map[string]string{
+		"index.html": "home",
+		"page.html":  "page",
+		"_headers":   "/page\n  Cache-Control: no-store\n  ! ETag\n",
+	})
+	h := siteHandler(st, "docs")
+	rec := serveGet(h, "/page")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("ETag") != "" {
+		t.Errorf("/page: %d %v", rec.Code, rec.Header())
+	}
+	if rec := serveGet(h, "/"); rec.Header().Get("ETag") == "" {
+		t.Error("/: ETag removed outside the rule")
+	}
+}
+
+// TestServeRulesFollowCurrentDeployment checks that rules follow rollbacks,
+// and that deployments made before rules existed have none (though their
+// _redirects file is no longer served).
+func TestServeRulesFollowCurrentDeployment(t *testing.T) {
+	st := &store.Store{Root: t.TempDir()}
+	v1 := deployFiles(t, st, map[string]string{"index.html": "v1", "_redirects": "/a /one\n"})
+	v2 := deployFiles(t, st, map[string]string{"index.html": "v2", "_redirects": "/a /two\n"})
+	h := siteHandler(st, "docs")
+	if rec := serveGet(h, "/a"); rec.Header().Get("Location") != "/two" {
+		t.Fatalf("v2: Location %q", rec.Header().Get("Location"))
+	}
+	if _, err := st.Rollback("docs", v1); err != nil {
+		t.Fatal(err)
+	}
+	if rec := serveGet(h, "/a"); rec.Header().Get("Location") != "/one" {
+		t.Fatalf("after rollback: Location %q", rec.Header().Get("Location"))
+	}
+
+	// A deployment without manifest rules (made before this feature) has
+	// none, even with a _redirects file in its tree.
+	if _, err := st.Rollback("docs", v2); err != nil {
+		t.Fatal(err)
+	}
+	mf := filepath.Join(st.Root, "sites/docs/assets", v2, "manifest.json")
+	b, err := os.ReadFile(mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	delete(m, "rules")
+	if b, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mf, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h = siteHandler(&store.Store{Root: st.Root}, "docs") // fresh manifest cache
+	if rec := serveGet(h, "/a"); rec.Code != 404 {
+		t.Errorf("old deployment: /a %d, want 404 (no rules)", rec.Code)
+	}
+	if rec := serveGet(h, "/_redirects"); rec.Code != 404 {
+		t.Errorf("old deployment: /_redirects %d", rec.Code)
 	}
 }
