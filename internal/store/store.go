@@ -50,7 +50,15 @@ type Store struct {
 	Keep     int   // deployments retained per site (including current); default 3
 	MaxBytes int64 // max extracted size of one deployment; default 1 GiB
 
-	mu sync.Mutex // serializes symlink swaps and pruning
+	// mu serializes issuing deployment IDs, renaming deployments into
+	// place, symlink swaps and pruning. Holding it from ID to prune means
+	// every deployment prune sees, other than current, has been live.
+	mu sync.Mutex
+
+	// afterExtract, if set, runs in Deploy once the upload is extracted and
+	// checked, before the deployment gets its ID. Tests use it to line up
+	// concurrent deploys.
+	afterExtract func()
 
 	mmu       sync.Mutex
 	manifests map[string]*Manifest // by deployment dir
@@ -212,6 +220,15 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 		return "", err
 	}
 
+	if s.afterExtract != nil {
+		s.afterExtract()
+	}
+
+	// From here to prune, hold the lock: a deployment renamed into place
+	// before it goes live could otherwise be pruned by a concurrent deploy,
+	// leaving current pointing at nothing. Extraction stays outside it.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	id := newID()
 	if meta != nil {
 		b, err := json.MarshalIndent(meta, "", "  ")
@@ -230,9 +247,6 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 		_ = os.RemoveAll(filepath.Join(assets, id))
 		return "", err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := s.setCurrent(name, id); err != nil {
 		return "", err
 	}
