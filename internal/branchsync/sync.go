@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // DefaultAPI is the public GitHub REST API.
@@ -165,7 +165,7 @@ func (w *watcher) request(ctx context.Context, u string) (*http.Request, error) 
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "tailscale-pages")
+	req.Header.Set("User-Agent", "tspages")
 	if w.s.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+w.s.Token)
 	}

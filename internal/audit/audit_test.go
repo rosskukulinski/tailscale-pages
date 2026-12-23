@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 func TestReadMissingFile(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/rules"
+	"github.com/rosskukulinski/tspages/internal/rules"
 )
 
 // Deploy-time precompression and the per-deployment manifest.

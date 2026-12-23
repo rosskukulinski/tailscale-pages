@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/audit"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/audit"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 const (
@@ -90,12 +90,12 @@ type sitePage struct {
 
 var siteTmpl = template.Must(template.New("site").Parse(`{{define "source"}}{{if .CommitURL}}<a href="{{.CommitURL}}"><code>{{.ShortCommit}}</code></a>{{end}}
 {{if .Ref}}<code>{{.Ref}}</code>{{end}}{{if .RunURL}} · <a href="{{.RunURL}}">run</a>{{end}}{{end}}<!doctype html>
-<html><head><meta charset="utf-8"><title>{{.Name}} · Tailscale Pages</title>
+<html><head><meta charset="utf-8"><title>{{.Name}} · tspages</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #ddd}
 code{font-size:.9em}</style></head><body>
-<p><a href="/">Tailscale Pages</a></p>
+<p><a href="/">tspages</a></p>
 <h1>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h1>
 <h2>Deployments</h2>
 {{if .Deployments}}<table><tr><th>Deployment</th><th>Source</th><th>Created</th></tr>

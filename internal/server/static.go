@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/rules"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/rules"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // siteHandler serves the live deployment of one site with GitHub Pages-like

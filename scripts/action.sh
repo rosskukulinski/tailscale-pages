@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Entry point for the Tailscale Pages GitHub Action (see action.yml).
+# Entry point for the tspages GitHub Action (see action.yml).
 # Speaks the control-plane HTTP API directly so the runner needs only
 # tar, curl and jq, with no Go toolchain or release binary.
 set -euo pipefail
@@ -107,7 +107,7 @@ deploy)
     echo "deployment=$deployment"
   } >>"$GITHUB_OUTPUT"
   {
-    echo "### Tailscale Pages"
+    echo "### tspages"
     echo
     echo "| Site | URL | Deployment |"
     echo "|---|---|---|"

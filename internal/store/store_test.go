@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/archive"
+	"github.com/rosskukulinski/tspages/internal/archive"
 )
 
 func writeTree(t *testing.T, files map[string]string) string {

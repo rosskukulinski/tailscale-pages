@@ -1,5 +1,5 @@
-name: Tailscale Pages
-description: Deploy a static site to Tailscale Pages, private HTTPS hosting on your tailnet.
+name: tspages
+description: Deploy a static site to tspages, private HTTPS hosting on your tailnet.
 author: rosskukulinski
 branding:
   icon: upload-cloud

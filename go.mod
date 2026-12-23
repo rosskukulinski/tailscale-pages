@@ -1,4 +1,4 @@
-module github.com/rosskukulinski/tailscale-pages
+module github.com/rosskukulinski/tspages
 
 go 1.27.5
 

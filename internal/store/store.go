@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/rules"
+	"github.com/rosskukulinski/tspages/internal/rules"
 )
 
 const currentLink = "current"
