@@ -43,8 +43,14 @@ jobs:
         with:
           server: ${{ vars.TSPAGES_SERVER }}
           path: dist
+          # Simplest setup: one client for production and previews. To keep
+          # PR branches from deploying production, store the production client
+          # as environment secrets on "tspages" (default branch only) and a
+          # preview client as repository secrets, then uncomment `tags`.
+          # See "Securing CI deploys" in the README.
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          # tags: ${{ github.event_name == 'pull_request' && 'tag:ci-preview' || 'tag:ci' }}
 
   cleanup-preview:
     if: github.event_name == 'pull_request' && github.event.action == 'closed'
@@ -58,3 +64,4 @@ jobs:
           server: ${{ vars.TSPAGES_SERVER }}
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          # tags: tag:ci-preview   # with the split described above

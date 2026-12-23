@@ -427,6 +427,75 @@ the action logs a warning.
 store it as `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET` secrets, and add the
 `tag:ci` grants above. Fork PRs don't receive secrets, so they get no preview.
 
+### Securing CI deploys
+
+The setup above uses one OAuth client and one tag (`tag:ci`) for both
+production and previews. That's simple, but it has three consequences:
+
+- **A PR can deploy to production.** A `pull_request` run for a branch in
+  the same repository gets the repository's secrets and runs the workflow
+  file from the PR. Anyone who can push a branch can edit the workflow in
+  their PR (`preview: false`, or a `curl` to the API) and replace the
+  production site, with no review and no merge. Branch protection on `main`
+  doesn't stop this.
+- **Every repository holding the client can deploy every site `tag:ci` is
+  granted.** The client mints `tag:ci` auth keys, and the grant is on the
+  tag, not on the repository.
+- **The runner stays on the tailnet.** After the action's "Connect to
+  tailnet" step, the rest of the job, including tests and scripts from the
+  PR, can reach whatever `tag:ci` can.
+
+To close these gaps, split production from previews:
+
+1. **Two tags and two OAuth clients** (scope `auth_keys`): `tag:ci-preview`
+   can deploy only `<repo>-pr-*`, and `tag:ci` can deploy only `<repo>`:
+
+   ```jsonc
+   "tagOwners": {
+     "tag:ci":         ["autogroup:admin"],
+     "tag:ci-preview": ["autogroup:admin"],
+   },
+   "grants": [
+     {"src": ["tag:ci", "tag:ci-preview"], "dst": ["tag:pages"], "ip": ["tcp:443"]},
+     {
+       "src": ["tag:ci"],
+       "dst": ["tag:pages"],
+       "app": {"github.com/rosskukulinski/tspages": [{"deploy": ["docs"]}]},
+     },
+     {
+       "src": ["tag:ci-preview"],
+       "dst": ["tag:pages"],
+       "app": {"github.com/rosskukulinski/tspages": [{"deploy": ["docs-pr-*"]}]},
+     },
+   ],
+   ```
+
+2. **Production credentials only on the default branch.** Store the
+   production client's ID and secret as *environment* secrets on the
+   `tspages` environment. Then restrict that environment to the default
+   branch (Settings → Environments → Deployment branches and tags). Store
+   the preview client's credentials as *repository* secrets.
+
+   A job gets an environment's secrets only if it names the environment and
+   passes the environment's branch rule. Environment secrets also take
+   precedence over repository secrets of the same name. So the workflow
+   keeps using `secrets.TS_OAUTH_CLIENT_ID` and `secrets.TS_OAUTH_SECRET`,
+   and a PR run only ever sees the preview client.
+
+3. **Pass the matching tag.** In the deploy job, set
+   `tags: ${{ github.event_name == 'pull_request' && 'tag:ci-preview' || 'tag:ci' }}`.
+   In `cleanup-preview`, set `tags: tag:ci-preview`.
+
+Also:
+
+- **One pair of tags per repository** (`tag:ci-docs`, `tag:ci-docs-preview`,
+  and so on) when repositories shouldn't be able to deploy each other's
+  sites.
+- **Keep the action as the last step of its job**, or give it a job of its
+  own, so nothing from the PR runs on the tailnet after it connects.
+- **Pin the action to a commit SHA.** `@v0` moves with every release.
+  Pinning makes updates explicit, and Dependabot can still bump the pin.
+
 The action talks to the API with `tar`, `curl` and `jq`, so it needs no Go
 toolchain or binary download. It runs on Linux and macOS runners.
 
