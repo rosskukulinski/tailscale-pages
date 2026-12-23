@@ -185,12 +185,12 @@ Tracked as [issues](https://github.com/rosskukulinski/tailscale-pages/issues).
 waiting on a design call (see [AGENTS.md](AGENTS.md)).
 
 - [x] GitHub Action with PR previews
-- [ ] `tspages rollback` (#1)
-- [ ] Per-site viewer access control (#2)
-- [ ] Mark GitHub deployments inactive when a preview is deleted (#3)
-- [ ] Deploy straight from a branch, no Actions needed (#4)
-- [ ] Optional Funnel per site for public sharing (#5)
-- [ ] Custom headers and redirects: `_headers`, `_redirects` (#6)
-- [ ] Compression and cache headers (#7)
-- [ ] Deploy history and audit log in the index UI (#8)
-- [ ] Concurrent node startup (#9)
+- [ ] `tspages rollback` ([#1](https://github.com/rosskukulinski/tailscale-pages/issues/1))
+- [ ] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tailscale-pages/issues/2))
+- [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tailscale-pages/issues/3))
+- [ ] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tailscale-pages/issues/4))
+- [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tailscale-pages/issues/5))
+- [ ] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tailscale-pages/issues/6))
+- [ ] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
+- [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tailscale-pages/issues/8))
+- [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tailscale-pages/issues/9))
