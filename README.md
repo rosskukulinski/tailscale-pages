@@ -36,6 +36,8 @@ https://docs.tailnet-name.ts.net
   allowlist).
 - **Pages semantics.** `/foo/` serves `foo/index.html`, `/foo` serves `foo.html`,
   `404.html` is the custom not-found page, and `http://` redirects to `https://`.
+  `_headers` and `_redirects` files set headers and redirects
+  ([below](#headers-and-redirects)).
 - **Compression and caching.** At deploy time, text files (`.html`, `.css`,
   `.js`, `.json`, `.svg`, `.xml`, `.txt`, `.wasm`) over 1 KiB get a gzip copy,
   served with `Content-Encoding: gzip` when the browser accepts it (Range
@@ -47,7 +49,7 @@ https://docs.tailnet-name.ts.net
   `-` plus 8 or more of `[A-Za-z0-9_-]` including at least one digit, then a
   single extension, as Vite (`index-B1x_3kL9.js`) and webpack
   (`main-3f2a1b4c.js`) emit. Don't give a file a name like that unless its
-  content never changes under it. The gzip copies and the manifest of hashes
+  content never changes under it. A `_headers` file overrides these defaults. The gzip copies and the manifest of hashes
   are kept beside the deployment (`assets/<id>/`), never in the served tree.
 
 ## Tailnet setup
@@ -124,6 +126,70 @@ deployment, and the next deploy prunes by age as usual.
 
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.
+
+## Headers and redirects
+
+Put a `_headers` or `_redirects` file at the root of the deployed directory,
+as on Cloudflare Pages and Netlify. Both are checked at deploy time: a
+syntax error rejects the deploy (`400`, naming the file and line), so a bad
+file never goes live. The files themselves are never served (they 404), and
+only the root ones count. Rules belong to their deployment, so a rollback
+brings back that deployment's rules. Deployments made before this feature
+have no rules.
+
+`_redirects` has one rule per line, `from to [status]` (302 when the status
+is left out). Lines starting with `#` are comments.
+
+```
+/old                /new
+/blog/:year/:slug   /posts/:year/:slug   301
+/docs/*             /v2/:splat           308
+/chat/*             https://example.com/:splat  301
+/app/*              /app/index.html      200
+```
+
+- `:name` matches one path segment (no `/`); a single `*` matches the rest
+  of the path, including nothing. Use them in the destination as `:name`
+  and `:splat`. Patterns match the whole path, and a trailing slash
+  counts: `/a` doesn't match `/a/`.
+- Statuses: 301, 302, 307 and 308 redirect, to a path on the site or an
+  `http(s)://` URL. 200 serves the destination path from this site instead
+  (a rewrite; the destination can't be another origin).
+- The first matching rule in the file wins, and rules apply even where a
+  file exists. A rewrite isn't matched against the rules again.
+- The request's query string is passed on, unless the destination has one.
+- Not supported: matching on query strings, hosts, countries or cookies,
+  proxying, `!` (force), and statuses other than those above.
+- Placeholder values are percent-encoded when substituted, so they can't
+  add a query string or fragment, and can't make a path destination
+  protocol-relative (`//host`). Placeholders can't appear in a URL's host.
+- Limits: 2,100 rules, 1,000 bytes per line, 1 MiB per file.
+
+`_headers` has a path pattern on its own line, followed by indented header
+lines:
+
+```
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'
+/assets/*
+  Cache-Control: public, max-age=3600
+  ! X-Robots-Tag
+```
+
+- Patterns work as in `_redirects`, and values can use `:name` and
+  `:splat`.
+- Every matching rule applies, in file order. `Name: value` replaces the
+  server's default (such as `Cache-Control`); if an earlier
+  rule already set the header, the value is appended, comma-separated.
+  `! Name` removes the header, whether a default or set by an earlier rule.
+- Headers are matched on the request path (not a rewrite's destination) and
+  apply to every response except redirects, including 404s.
+- Headers that frame the body or the connection (`Content-Length`,
+  `Content-Encoding`, `Transfer-Encoding`, `Connection`, ...) can't be set.
+  `Content-Length`, `Accept-Ranges` and `Last-Modified` are set while
+  serving and can't be removed.
+- Limits: 100 rules, 2,000 bytes per line, 1 MiB per file.
 
 ## GitHub
 
@@ -282,6 +348,7 @@ cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback
 internal/server/    tsnet nodes, control API, auth, static file serving
 internal/store/     on-disk deployments, safe tar extraction, atomic swap, pruning
 internal/audit/     append-only audit log (audit.jsonl)
+internal/rules/     _headers and _redirects: parsing, matching
 internal/archive/   directory → .tar.gz (client side)
 internal/client/    control-plane HTTP client
 internal/branchsync/ deploy from a GitHub branch: sites.yaml, polling, tarball rewrite
@@ -301,7 +368,7 @@ waiting on a design call (see [AGENTS.md](AGENTS.md)).
 - [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tailscale-pages/issues/3))
 - [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tailscale-pages/issues/4))
 - [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tailscale-pages/issues/5))
-- [ ] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tailscale-pages/issues/6))
+- [x] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tailscale-pages/issues/6))
 - [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
 - [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tailscale-pages/issues/8))
 - [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tailscale-pages/issues/9))
