@@ -39,6 +39,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // File names, at the root of a deployment.
@@ -54,6 +55,7 @@ const (
 	MaxHeaderRules  = 100
 	MaxRedirectLine = 1000 // bytes
 	MaxHeaderLine   = 2000 // bytes
+	MaxPathLen      = 4096 // bytes of decoded request path; longer paths get 414
 	maxReported     = 10   // syntax errors reported per deploy
 )
 
@@ -549,6 +551,14 @@ type pattern struct {
 	src   string
 	re    *regexp.Regexp
 	names []string // capture group names in order; "splat" for *
+
+	// lits are the literal pieces around the placeholders, one more than
+	// len(names): lits[0] comes before the first placeholder and the last
+	// after the last one (either may be ""). minLen is their total length
+	// plus one byte per :name. match uses them to rule out most paths
+	// without running re; they are nil when that check isn't safe.
+	lits   []string
+	minLen int
 }
 
 func compilePattern(s string) (*pattern, error) {
@@ -556,6 +566,7 @@ func compilePattern(s string) (*pattern, error) {
 	var b strings.Builder
 	b.WriteString("(?s)^") // * matches newlines too: paths are decoded
 	seen := map[string]bool{}
+	lits := []string{""}
 	for i := 0; i < len(s); {
 		switch {
 		case s[i] == '*':
@@ -564,6 +575,7 @@ func compilePattern(s string) (*pattern, error) {
 			}
 			seen["splat"] = true
 			p.names = append(p.names, "splat")
+			lits = append(lits, "")
 			b.WriteString("(.*)")
 			i++
 		case s[i] == ':' && placeholderAtRE.MatchString(s[i:]):
@@ -577,6 +589,8 @@ func compilePattern(s string) (*pattern, error) {
 			}
 			seen[name] = true
 			p.names = append(p.names, name)
+			lits = append(lits, "")
+			p.minLen++
 			b.WriteString("([^/]+)")
 			i += len(m)
 		default:
@@ -585,11 +599,19 @@ func compilePattern(s string) (*pattern, error) {
 				j++
 			}
 			b.WriteString(regexp.QuoteMeta(s[i:j]))
+			lits[len(lits)-1] += s[i:j]
+			p.minLen += j - i
 			i = j
 		}
 	}
 	if len(p.names) == 0 {
 		return p, nil
+	}
+	// The regexp matches a literal U+FFFD against any invalid UTF-8 byte
+	// in the path, which a byte comparison wouldn't, so such patterns
+	// always run the regexp.
+	if !strings.ContainsRune(s, utf8.RuneError) {
+		p.lits = lits
 	}
 	b.WriteString("$")
 	re, err := regexp.Compile(b.String())
@@ -604,6 +626,9 @@ func (p *pattern) match(s string) (map[string]string, bool) {
 	if p.re == nil {
 		return nil, s == p.src
 	}
+	if !p.mayMatch(s) {
+		return nil, false
+	}
 	m := p.re.FindStringSubmatch(s)
 	if m == nil {
 		return nil, false
@@ -613,6 +638,34 @@ func (p *pattern) match(s string) (map[string]string, bool) {
 		vals[name] = m[i+1]
 	}
 	return vals, true
+}
+
+// mayMatch reports whether p's literal text is in s where p.re would need
+// it: lits[0] at the start, the last piece at the end, and the pieces
+// between them in order in between, with room for one byte per :name.
+// It is a necessary condition only, and much cheaper than p.re on long
+// paths when a placeholder comes before the text that rules them out.
+func (p *pattern) mayMatch(s string) bool {
+	if p.lits == nil {
+		return true
+	}
+	if len(s) < p.minLen {
+		return false
+	}
+	first, last := p.lits[0], p.lits[len(p.lits)-1]
+	if !strings.HasPrefix(s, first) || !strings.HasSuffix(s, last) {
+		return false
+	}
+	// minLen covers first and last, so they don't overlap.
+	mid := s[len(first) : len(s)-len(last)]
+	for _, lit := range p.lits[1 : len(p.lits)-1] {
+		i := strings.Index(mid, lit)
+		if i < 0 {
+			return false
+		}
+		mid = mid[i+len(lit):]
+	}
+	return true
 }
 
 // substitute replaces references to the matched placeholders in tmpl.

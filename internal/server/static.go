@@ -46,7 +46,14 @@ func siteHandler(st *store.Store, name string, gate *viewGate) http.Handler {
 // The deployment's _redirects rules run first, whether or not a file
 // matches; a 200 rule serves another path instead. Its _headers rules
 // apply to every response except redirects, matched on the request path.
+//
+// A path longer than rules.MaxPathLen gets 414 before any of that: it
+// can't name a file, and matching rules against it would be costly.
 func serveStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, m *store.Manifest) {
+	if len(r.URL.Path) > rules.MaxPathLen {
+		http.Error(w, "request path too long", http.StatusRequestURITooLong)
+		return
+	}
 	rs := m.SiteRules()
 	reqPath := requestPath(r.URL.Path)
 	p, rewritten := reqPath, false

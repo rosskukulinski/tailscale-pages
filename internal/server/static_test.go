@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rosskukulinski/tspages/internal/archive"
+	"github.com/rosskukulinski/tspages/internal/rules"
 	"github.com/rosskukulinski/tspages/internal/store"
 )
 
@@ -429,5 +430,32 @@ func TestServeRulesFollowCurrentDeployment(t *testing.T) {
 	}
 	if rec := serveGet(h, "/_redirects"); rec.Code != 404 {
 		t.Errorf("old deployment: /_redirects %d", rec.Code)
+	}
+}
+
+// TestServeStaticPathLimit checks that paths over rules.MaxPathLen get 414
+// before any rule runs, and that one at the limit is served as before (#43).
+func TestServeStaticPathLimit(t *testing.T) {
+	st := &store.Store{Root: t.TempDir()}
+	deployFiles(t, st, map[string]string{
+		"index.html": "home",
+		"404.html":   "custom 404",
+		"_redirects": "/*.old /gone 301\n",
+		"_headers":   "/*\n  X-Frame-Options: DENY\n",
+	})
+	h := siteHandler(st, "docs", nil)
+	at := "/" + strings.Repeat("a", rules.MaxPathLen-1)
+	if rec := serveGet(h, at); rec.Code != 404 || rec.Body.String() != "custom 404" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("%d-byte path: %d %q %v", len(at), rec.Code, rec.Body.String(), rec.Header())
+	}
+	if rec := serveGet(h, at[:len(at)-4]+".old"); rec.Code != 301 || rec.Header().Get("Location") != "/gone" {
+		t.Errorf("%d-byte path matching a rule: %d %q", len(at), rec.Code, rec.Header().Get("Location"))
+	}
+	over := at + "a"
+	for _, p := range []string{over, over[:len(over)-4] + ".old", "/" + strings.Repeat("%61", rules.MaxPathLen)} {
+		rec := serveGet(h, p)
+		if rec.Code != http.StatusRequestURITooLong || rec.Header().Get("Location") != "" || rec.Header().Get("X-Frame-Options") != "" {
+			t.Errorf("path of %d bytes: %d Location %q %v", len(p), rec.Code, rec.Header().Get("Location"), rec.Header())
+		}
 	}
 }
