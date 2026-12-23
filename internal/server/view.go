@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -118,4 +119,35 @@ func forbidden(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusForbidden)
 	_, _ = w.Write([]byte("403 Forbidden\n\nYour tailnet identity has no view grant for this site.\n"))
+}
+
+// controlVisible returns a function reporting whether r's caller may see a
+// site on the control plane: its name in the index and /api/sites, its
+// history page, its deployments and its audit entries. With
+// RequireViewGrant off, every site is visible. With it on, a site is
+// visible to callers with a grant whose "view" or "deploy" entries match
+// it, and to -allow-users (who may deploy any site). A caller WhoIs can't
+// identify sees none.
+//
+// It decides by name, not by whether the site exists, so a hidden site
+// looks the same as one that was never deployed (or was deleted).
+func (s *Server) controlVisible(r *http.Request) func(site string) bool {
+	if !s.cfg.RequireViewGrant {
+		return func(string) bool { return true }
+	}
+	id, err := s.identify(r)
+	if err != nil {
+		return func(string) bool { return false }
+	}
+	if id.Login != "" && slices.Contains(s.cfg.AllowUsers, id.Login) {
+		return func(string) bool { return true }
+	}
+	return func(site string) bool {
+		for _, rule := range id.Rules {
+			if matchAny(rule.View, site) || matchAny(rule.Deploy, site) {
+				return true
+			}
+		}
+		return false
+	}
 }

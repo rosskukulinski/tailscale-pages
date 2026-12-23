@@ -139,9 +139,24 @@ site's content or headers.
 - Each site node caches a caller's result for 30 seconds (5 for a denial),
   so a policy change takes up to that long to apply to someone who just
   loaded the site.
-- The control plane (`https://pages...`) isn't affected: its index,
-  `/sites/{name}` history pages, `/api/sites` and `/api/audit` still list
-  every site's name and deploy metadata to anyone who can reach it.
+- The control plane (`https://pages...`) is filtered the same way. Its
+  index, `/api/sites`, `/sites/{name}`, `/api/sites/{name}/deployments`
+  and `/api/audit` show a caller only the sites a grant lists under `view`
+  or `deploy` (and everything to `-allow-users`). A site the caller can't
+  see answers `404`, as if it didn't exist, and `/api/audit` drops its
+  entries, deleted sites' entries included. `/api/whoami` stays open, so a
+  refused caller can see what the server thinks they are. The control
+  plane checks the caller with its own `WhoIs`, so the grants must reach
+  it as well: with the single `tag:pages` above, they do.
+
+Without `-require-view-grant`, which is the default, any device that can
+reach the control node on port 443 can read all of it: every site's name,
+the deployers' login names (usually email addresses), the names of source
+repositories and branches (private ones included), and the change history,
+also for deleted sites. The viewer grant above (`autogroup:member` to
+`tag:pages` on 80 and 443) reaches the control node too, because it
+registers with the same auth key and tag as the sites. Turn the flag on to
+restrict it.
 
 **Per-site tags (network level, stronger).** Tailscale itself can keep
 traffic from reaching a site: give the site's node its own tag and grant

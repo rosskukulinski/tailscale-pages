@@ -78,6 +78,12 @@ func (l *Log) Append(e Entry) error {
 // only that site's entries. Lines that don't parse, such as one torn by a
 // crash mid-write, are skipped. A missing file is an empty log.
 func (l *Log) Read(site string, limit int) ([]Entry, error) {
+	return l.ReadFunc(func(e Entry) bool { return site == "" || e.Site == site }, limit)
+}
+
+// ReadFunc is Read for the entries keep reports true for: up to limit of
+// them, newest first.
+func (l *Log) ReadFunc(keep func(Entry) bool, limit int) ([]Entry, error) {
 	if limit < 1 {
 		return []Entry{}, nil
 	}
@@ -107,7 +113,7 @@ func (l *Log) Read(site string, limit int) ([]Entry, error) {
 		if json.Unmarshal(line, &e) != nil || e.Action == "" {
 			continue
 		}
-		if site != "" && e.Site != site {
+		if !keep(e) {
 			continue
 		}
 		if len(ring) < limit {
