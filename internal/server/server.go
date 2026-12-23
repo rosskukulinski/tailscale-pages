@@ -24,6 +24,7 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
+	"github.com/rosskukulinski/tailscale-pages/internal/audit"
 	"github.com/rosskukulinski/tailscale-pages/internal/store"
 )
 
@@ -41,8 +42,9 @@ type Config struct {
 
 	// BranchSync, if set, runs once the control plane is up and must return
 	// when ctx is done. It calls deployed after deploying a site, which
-	// starts the site's node as an API deploy would.
-	BranchSync func(ctx context.Context, deployed func(site string))
+	// records it in the audit log and starts the site's node as an API
+	// deploy would.
+	BranchSync func(ctx context.Context, deployed func(site, deployment string, meta *store.Meta))
 }
 
 // Server is the tspages daemon.
@@ -50,6 +52,7 @@ type Server struct {
 	cfg     Config
 	ctx     context.Context
 	control *node
+	audit   *audit.Log
 
 	mu    sync.Mutex
 	sites map[string]*node
@@ -64,7 +67,7 @@ type node struct {
 
 // New returns a Server for cfg.
 func New(cfg Config) *Server {
-	return &Server{cfg: cfg, sites: map[string]*node{}}
+	return &Server{cfg: cfg, sites: map[string]*node{}, audit: auditLog(cfg.Store)}
 }
 
 // Run brings up the control plane and every deployed site, then blocks until
@@ -186,7 +189,12 @@ func (s *Server) ensureSite(name string) (*node, error) {
 }
 
 // siteDeployed brings up the node for a site deployed outside the API.
-func (s *Server) siteDeployed(name string) {
+func (s *Server) siteDeployed(name, deployment string, meta *store.Meta) {
+	by := ""
+	if meta != nil {
+		by = meta.DeployedBy
+	}
+	s.record(audit.ActionDeploy, name, deployment, by, meta)
 	if _, err := s.ensureSite(name); err != nil {
 		log.Printf("site %s: deployed, but its tailnet node failed to start: %v", name, err)
 	}
@@ -220,6 +228,8 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /api/sites", s.handleList)
 	mux.HandleFunc("GET /api/whoami", s.handleWhoami)
+	mux.HandleFunc("GET /api/audit", s.handleAudit)
+	mux.HandleFunc("GET /sites/{name}", s.handleSitePage)
 	mux.HandleFunc("POST /api/sites/{name}/deploy", s.handleDeploy)
 	mux.HandleFunc("GET /api/sites/{name}/deployments", s.handleDeployments)
 	mux.HandleFunc("POST /api/sites/{name}/rollback", s.handleRollback)
@@ -268,7 +278,8 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;bo
 code{font-size:.9em}</style></head><body>
 <h1>Tailscale Pages</h1>
 {{if .}}<table><tr><th>Site</th><th>Source</th><th>Updated</th></tr>
-{{range .}}{{$dep := .Deployment}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}} (starting){{end}}</td>
+{{range .}}{{$dep := .Deployment}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}} (starting){{end}}
+<br><small><a href="/sites/{{.Name}}">history</a></small></td>
 <td>{{with .Meta}}{{if .CommitURL}}<a href="{{.CommitURL}}"><code>{{.ShortCommit}}</code></a>{{end}}
 {{if .Ref}}<code>{{.Ref}}</code>{{end}}{{if .RunURL}} · <a href="{{.RunURL}}">run</a>{{end}}
 {{if .DeployedBy}}<br><small>by {{.DeployedBy}}</small>{{end}}{{else}}<code>{{$dep}}</code>{{end}}</td>
@@ -322,6 +333,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("deploy site=%s deployment=%s by=%s", name, id, who)
+	s.record(audit.ActionDeploy, name, id, who, meta)
 
 	resp := deployResponse{Site: name, Deployment: id}
 	if n, err := s.ensureSite(name); err != nil {
@@ -377,6 +389,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("rollback site=%s deployment=%s by=%s", name, id, who)
+	s.record(audit.ActionRollback, name, id, who, s.findDeployment(name, id).Meta)
 
 	resp := deployResponse{Site: name, Deployment: id}
 	if n, err := s.ensureSite(name); err != nil {
@@ -394,6 +407,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, err)
 		return
 	}
+	live := s.findDeployment(name, "")
 	s.removeSite(name)
 	if err := s.cfg.Store.Delete(name); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, err)
@@ -403,6 +417,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("delete site=%s by=%s", name, who)
+	s.record(audit.ActionDelete, name, live.ID, who, live.Meta)
 	w.WriteHeader(http.StatusNoContent)
 }
 

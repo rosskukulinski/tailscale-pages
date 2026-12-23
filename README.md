@@ -254,12 +254,26 @@ public repos) or raise `-poll-interval`.
 | Method | Path                         | Auth   | Body / result            |
 |--------|------------------------------|--------|--------------------------|
 | GET    | `/`                          | tailnet| HTML site index          |
+| GET    | `/sites/{name}`              | tailnet| HTML page: retained deployments (live one marked) and the site's audit history |
 | GET    | `/api/sites`                 | tailnet| JSON list                |
 | GET    | `/api/whoami`                | tailnet| caller identity + grants |
 | POST   | `/api/sites/{name}/deploy`   | deploy | `application/gzip` tarball; `index.html` required at root. Optional headers `X-Tspages-Source-Url`, `-Commit`, `-Ref`, `-Run-Url` |
 | GET    | `/api/sites/{name}/deployments` | tailnet | JSON list of retained deployments, newest first (`id`, `created_at`, `current`, `meta`) |
 | POST   | `/api/sites/{name}/rollback` | deploy | optional JSON `{"deployment": "<id>"}`; default is the deployment before the current one. 404 for an unknown ID, 409 if there is no older deployment |
 | DELETE | `/api/sites/{name}`          | deploy | 204                      |
+| GET    | `/api/audit?site=&limit=`    | tailnet| JSON audit entries, newest first; `site` filters, `limit` defaults to 100 (at most 1000) |
+
+### Audit log
+
+Every successful deploy (through the API or branch sync), rollback and
+delete appends one JSON line to `<data>/audit.jsonl`: `time`, `action`
+(`deploy`, `rollback`, `delete`), `site`, `deployment` (the one deployed,
+rolled back to, or live when the site was deleted), `by` (login name,
+tagged node, or `branch-sync`) and that deployment's `meta`. The file is
+append-only and **never pruned**, so it outlives pruned deployments and
+deleted sites. It grows by a few hundred bytes per action; rotate or
+truncate it yourself (while `tspages serve` is stopped) if that ever
+matters.
 
 ## Layout
 
@@ -267,6 +281,7 @@ public repos) or raise `-poll-interval`.
 cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback
 internal/server/    tsnet nodes, control API, auth, static file serving
 internal/store/     on-disk deployments, safe tar extraction, atomic swap, pruning
+internal/audit/     append-only audit log (audit.jsonl)
 internal/archive/   directory → .tar.gz (client side)
 internal/client/    control-plane HTTP client
 internal/branchsync/ deploy from a GitHub branch: sites.yaml, polling, tarball rewrite

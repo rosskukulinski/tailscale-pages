@@ -101,11 +101,20 @@ func setup(t *testing.T, site Site) (*fakeGitHub, *Syncer, *[]string) {
 	t.Cleanup(srv.Close)
 	var deployed []string
 	s := &Syncer{
-		Store:    &store.Store{Root: t.TempDir()},
-		Sites:    []Site{site},
-		API:      srv.URL,
-		Token:    "tok",
-		Deployed: func(name string) { deployed = append(deployed, name) },
+		Store: &store.Store{Root: t.TempDir()},
+		Sites: []Site{site},
+		API:   srv.URL,
+		Token: "tok",
+	}
+	s.Deployed = func(name, id string, meta *store.Meta) {
+		// The server records id and meta in the audit log.
+		if live, err := s.Store.Current(name); err != nil || filepath.Base(live) != id {
+			t.Errorf("Deployed(%s, %q): live deployment is %q, %v", name, id, live, err)
+		}
+		if meta == nil || meta.DeployedBy != DeployedBy || !validSHA(meta.Commit) {
+			t.Errorf("Deployed(%s): meta %+v", name, meta)
+		}
+		deployed = append(deployed, name)
 	}
 	return gh, s, &deployed
 }
@@ -269,7 +278,7 @@ func TestRunIsolatesSitesAndStops(t *testing.T) {
 	s.Interval = 10 * time.Millisecond
 	var mu sync.Mutex
 	got := map[string]bool{}
-	s.Deployed = func(name string) { mu.Lock(); got[name] = true; mu.Unlock() }
+	s.Deployed = func(name, _ string, _ *store.Meta) { mu.Lock(); got[name] = true; mu.Unlock() }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

@@ -119,7 +119,7 @@ func serveCmd(ctx context.Context, args []string) error {
 	}
 
 	st := &store.Store{Root: *dataDir, Keep: *keep}
-	var branchSync func(context.Context, func(string))
+	var branchSync func(context.Context, func(string, string, *store.Meta))
 	if *sitesConfig != "" {
 		sites, err := branchsync.LoadConfig(*sitesConfig)
 		if err != nil {
@@ -137,7 +137,7 @@ func serveCmd(ctx context.Context, args []string) error {
 			return fmt.Errorf("-poll-interval must be at least 1s")
 		}
 		log.Printf("branch-sync: %d site(s) from %s, every %s", len(sites), *sitesConfig, *pollInterval)
-		branchSync = func(ctx context.Context, deployed func(string)) {
+		branchSync = func(ctx context.Context, deployed func(string, string, *store.Meta)) {
 			(&branchsync.Syncer{
 				Store:    st,
 				Sites:    sites,
