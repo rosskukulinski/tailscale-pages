@@ -265,14 +265,15 @@ public repos) or raise `-poll-interval`.
 
 ### Audit log
 
-Every successful deploy, rollback and delete appends one JSON line to
-`<data>/audit.jsonl`: `time`, `action` (`deploy`, `rollback`, `delete`),
-`site`, `deployment` (the one deployed, rolled back to, or live when the
-site was deleted), `by` (login name or tagged node) and that deployment's
-`meta`. The file is append-only and **never pruned**, so it outlives pruned
-deployments and deleted sites. It grows by a few hundred bytes per action;
-rotate or truncate it yourself (while `tspages serve` is stopped) if that
-ever matters.
+Every successful deploy (through the API or branch sync), rollback and
+delete appends one JSON line to `<data>/audit.jsonl`: `time`, `action`
+(`deploy`, `rollback`, `delete`), `site`, `deployment` (the one deployed,
+rolled back to, or live when the site was deleted), `by` (login name,
+tagged node, or `branch-sync`) and that deployment's `meta`. The file is
+append-only and **never pruned**, so it outlives pruned deployments and
+deleted sites. It grows by a few hundred bytes per action; rotate or
+truncate it yourself (while `tspages serve` is stopped) if that ever
+matters.
 
 ## Layout
 

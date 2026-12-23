@@ -35,8 +35,9 @@ type Syncer struct {
 	MaxBytes int64         // max compressed tarball size; default 512 MiB
 	Client   *http.Client  // default http.DefaultClient with a timeout
 
-	// Deployed is called after a site is deployed, e.g. to start its node.
-	Deployed func(site string)
+	// Deployed is called after a site is deployed, e.g. to start its node
+	// and record the deploy in the audit log.
+	Deployed func(site, deployment string, meta *store.Meta)
 }
 
 // Run polls every site until ctx is cancelled. Each site polls on its own,
@@ -118,7 +119,7 @@ func (w *watcher) poll(ctx context.Context) error {
 	w.etag = etag
 	log.Printf("deploy site=%s deployment=%s by=%s commit=%s", w.site.Site, id, DeployedBy, sha)
 	if w.s.Deployed != nil {
-		w.s.Deployed(w.site.Site)
+		w.s.Deployed(w.site.Site, id, meta)
 	}
 	return nil
 }

@@ -42,8 +42,9 @@ type Config struct {
 
 	// BranchSync, if set, runs once the control plane is up and must return
 	// when ctx is done. It calls deployed after deploying a site, which
-	// starts the site's node as an API deploy would.
-	BranchSync func(ctx context.Context, deployed func(site string))
+	// records it in the audit log and starts the site's node as an API
+	// deploy would.
+	BranchSync func(ctx context.Context, deployed func(site, deployment string, meta *store.Meta))
 }
 
 // Server is the tspages daemon.
@@ -188,7 +189,12 @@ func (s *Server) ensureSite(name string) (*node, error) {
 }
 
 // siteDeployed brings up the node for a site deployed outside the API.
-func (s *Server) siteDeployed(name string) {
+func (s *Server) siteDeployed(name, deployment string, meta *store.Meta) {
+	by := ""
+	if meta != nil {
+		by = meta.DeployedBy
+	}
+	s.record(audit.ActionDeploy, name, deployment, by, meta)
 	if _, err := s.ensureSite(name); err != nil {
 		log.Printf("site %s: deployed, but its tailnet node failed to start: %v", name, err)
 	}
