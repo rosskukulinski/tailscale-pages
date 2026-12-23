@@ -194,3 +194,7 @@ waiting on a design call (see [AGENTS.md](AGENTS.md)).
 - [ ] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
 - [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tailscale-pages/issues/8))
 - [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tailscale-pages/issues/9))
+
+## License
+
+BSD 3-Clause. See [LICENSE](LICENSE).

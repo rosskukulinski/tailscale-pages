@@ -1,63 +1,180 @@
-name: Release
+# Release: on a v* tag, check the tag, run CI's gates on it, build the
+# tarballs and the image, attest their build provenance, and attach the
+# tarballs to a DRAFT GitHub release. Review the draft and publish it;
+# publishing moves the action's major tag (release-published.yml).
+# Adapted from tailworks' release.yml.
+#
+#   setup     the version; on a tag, scripts/release-check.sh (semver,
+#             newer than every tag, on origin/main, no replace directive).
+#   gates     ci.yml (make lint, make test, docker build), via workflow_call.
+#   binaries  scripts/dist.sh: four static tarballs + checksums.txt, the
+#             linux/amd64 one smoke-tested; provenance attested.
+#   image     ghcr.io/<repo>:<version> and :<major>.<minor>, linux/amd64 +
+#             linux/arm64; provenance attested and pushed to the registry.
+#   release   drafts the release with notes generated from merged PRs,
+#             grouped by label (.github/release.yml), uploads the tarballs,
+#             and verifies their attestations the way a user would:
+#               gh attestation verify <file> -R rosskukulinski/tailscale-pages
+#
+# Rehearsal: `gh workflow run release.yml -f rehearsal=true` (any ref) runs
+# setup, gates, binaries and the image build with version
+# v0.0.0-rehearsal.<sha>: nothing is pushed, attested or drafted. Run one
+# before cutting a tag when this file or the Dockerfile changed.
+name: release
+
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "rehearsal: build everything, publish nothing"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  binaries:
-    runs-on: ubuntu-latest
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      rehearsal: ${{ steps.v.outputs.rehearsal }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # every tag, and origin/main, for release-check
+      - id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REHEARSAL: ${{ github.event.inputs.rehearsal }}
+        run: |
+          if [ "$REF_TYPE" = tag ] && [ "$REHEARSAL" != true ]; then
+            sh scripts/release-check.sh "$REF_NAME"
+            echo "version=$REF_NAME" >>"$GITHUB_OUTPUT"
+            echo "rehearsal=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "version=v0.0.0-rehearsal.$(git rev-parse --short HEAD)" >>"$GITHUB_OUTPUT"
+            echo "rehearsal=true" >>"$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+  gates:
+    needs: setup
+    uses: ./.github/workflows/ci.yml
+
+  binaries:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # attest-build-provenance signs with Sigstore via GitHub's OIDC token
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go test ./...
-      - name: Build
+      - run: sh scripts/dist.sh "$VERSION"
         env:
-          VERSION: ${{ github.ref_name }}
-        run: |
-          mkdir dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os="${target%/*}" arch="${target#*/}"
-            name="tspages_${VERSION#v}_${os}_${arch}"
-            mkdir "dist/$name"
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X main.version=$VERSION" -o "dist/$name/tspages" ./cmd/tspages
-            cp README.md "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-          done
-          (cd dist && sha256sum ./*.tar.gz > checksums.txt)
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag dist/*.tar.gz dist/checksums.txt
+          VERSION: ${{ needs.setup.outputs.version }}
+      - name: Attest the build provenance of the tarballs
+        if: needs.setup.outputs.rehearsal != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   image:
-    runs-on: ubuntu-latest
+    # Pushes only after the gates pass: a tag that fails lint or test never
+    # reaches ghcr.io.
+    needs: [setup, gates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      PUSH: ${{ needs.setup.outputs.rehearsal != 'true' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ env.IMAGE }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v6
+            type=semver,pattern={{version}},value=${{ needs.setup.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.setup.outputs.version }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: VERSION=${{ github.ref_name }}
+          push: ${{ env.PUSH == 'true' }}
+          build-args: VERSION=${{ needs.setup.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Attest the build provenance of the image
+        if: env.PUSH == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    if: needs.setup.outputs.rehearsal != 'true'
+    needs: [setup, gates, binaries, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.setup.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Draft the GitHub release
+        run: |
+          pre=""
+          case "$TAG" in *-*) pre=--prerelease ;; esac
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --draft $pre --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/*.tar.gz dist/checksums.txt --clobber
+      - name: Verify the build provenance of the uploaded files
+        run: |
+          for f in dist/*.tar.gz dist/checksums.txt; do
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+      - name: Summary
+        run: |
+          echo "Draft release $TAG is ready for review: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >>"$GITHUB_STEP_SUMMARY"

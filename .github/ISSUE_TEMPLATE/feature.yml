@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a change to tspages or the GitHub Action.
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and what gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposed change
+    validations:
+      required: true
+  - type: input
+    id: touches
+    attributes:
+      label: Which command, API or action input it touches
+      placeholder: e.g. tspages deploy, POST /api/sites/{name}/deploy, preview input

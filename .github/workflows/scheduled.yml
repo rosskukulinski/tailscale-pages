@@ -1,0 +1,96 @@
+# Weekly, on main: the checks whose answer changes without a commit.
+#
+#   vulncheck  govulncheck against the Go vulnerability database. A new
+#              advisory in tailscale.com or x/net shows up here even in a
+#              week with no PRs. Found: opens (or comments on) the one
+#              `security` issue "govulncheck found a vulnerability". Clean:
+#              closes it. Modelled on tailworks' v8-check / nightly report.
+#   test       `make test` on a fresh runner. A failure opens (or comments
+#              on) the `flaky-test` issue "scheduled tests failing"; a green
+#              run closes it.
+name: scheduled
+
+on:
+  schedule:
+    - cron: "17 14 * * 1" # Mondays, after Dependabot's run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vulncheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      result: ${{ steps.scan.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - id: scan
+        run: |
+          make lint-tools
+          if bin/lint/govulncheck ./... >"$RUNNER_TEMP/vuln.txt" 2>&1; then r=clean; else r=found; fi
+          cat "$RUNNER_TEMP/vuln.txt"
+          echo "result=$r" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: govulncheck
+          path: ${{ runner.temp }}/vuln.txt
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+
+  report:
+    if: always()
+    needs: [vulncheck, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.vulncheck.outputs.result != ''
+        with:
+          name: govulncheck
+          path: ${{ runner.temp }}/vuln
+      - name: govulncheck issue
+        if: needs.vulncheck.outputs.result != ''
+        env:
+          RESULT: ${{ needs.vulncheck.outputs.result }}
+        run: |
+          {
+            echo "govulncheck on main at $GITHUB_SHA found a vulnerability: $RUN_URL"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/vuln/vuln.txt"
+            echo '```'
+            echo
+            echo "Fix: bump the module to the \"Fixed in\" version (\`go get <module>@<version> && go mod tidy\`), or the Go toolchain in go.mod for a standard-library finding. \`make lint\` runs the same check."
+          } >"$RUNNER_TEMP/body.md"
+          sh scripts/tracking-issue.sh security "govulncheck found a vulnerability" "$RESULT" "$RUNNER_TEMP/body.md"
+      - name: scheduled-test issue
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          case "$RESULT" in success) r=clean ;; failure) r=found ;; *) echo "test: $RESULT"; exit 0 ;; esac
+          echo "make test failed on main at $GITHUB_SHA: $RUN_URL" >"$RUNNER_TEMP/test.md"
+          sh scripts/tracking-issue.sh flaky-test "scheduled tests failing" "$r" "$RUNNER_TEMP/test.md"

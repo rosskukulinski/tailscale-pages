@@ -1,0 +1,21 @@
+# Categories for the release notes release.yml generates (gh release create
+# --generate-notes), by PR label. Label PRs (or their issues) as AGENTS.md
+# says; Dependabot labels its own PRs `dependencies`.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: Security
+      labels: [security]
+    - title: Features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Other changes
+      labels: ["*"]
