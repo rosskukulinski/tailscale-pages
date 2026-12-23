@@ -84,7 +84,7 @@ func (f *fakeStarter) start(ctx context.Context, hostname string, mkHandler func
 	f.mu.Lock()
 	f.closed[hostname] = done
 	f.mu.Unlock()
-	return &node{hostname: hostname, fqdn: hostname + ".example.ts.net", servers: []*http.Server{hs}}, nil
+	return &node{hostname: hostname, fqdn: hostname + ".example.ts.net", handler: h, servers: []*http.Server{hs}}, nil
 }
 
 func (f *fakeStarter) release(hostname string) { close(f.gates[hostname]) }

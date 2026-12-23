@@ -93,12 +93,39 @@ func Delete(ctx context.Context, server, site string) error {
 	return do(req, nil)
 }
 
+// PublishResult is the control plane's response to publish and unpublish.
+type PublishResult struct {
+	Site   string `json:"site"`
+	Public bool   `json:"public"`
+	URL    string `json:"url"`
+}
+
+// SetPublic publishes site on Tailscale Funnel (public = true) or takes it
+// back to tailnet-only.
+func SetPublic(ctx context.Context, server, site string, public bool) (*PublishResult, error) {
+	action := "unpublish"
+	if public {
+		action = "publish"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(server, "api/sites", site, action), nil)
+	if err != nil {
+		return nil, err
+	}
+	var out PublishResult
+	if err := do(req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Site is one entry from the site list.
 type Site struct {
 	Name       string `json:"name"`
 	Deployment string `json:"deployment"`
 	UpdatedAt  string `json:"updated_at"`
 	URL        string `json:"url"`
+	Public     bool   `json:"public"`
+	PublicLive bool   `json:"public_live"`
 }
 
 // List returns all sites.

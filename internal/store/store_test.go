@@ -460,3 +460,55 @@ func TestDeployStoresRules(t *testing.T) {
 		t.Errorf("headers = %+v", rs.Headers)
 	}
 }
+
+func TestPublicSurvivesDeploys(t *testing.T) {
+	root := t.TempDir()
+	st := &Store{Root: root, Keep: 1}
+	src := writeTree(t, map[string]string{"index.html": "hi"})
+
+	if err := st.SetPublic("docs", true); err != ErrNotFound {
+		t.Fatalf("SetPublic on missing site = %v, want ErrNotFound", err)
+	}
+	if _, err := st.Deploy("docs", pack(t, src), nil); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := st.Settings("docs"); cfg.Public {
+		t.Fatal("new site is public")
+	}
+	if err := st.SetPublic("docs", true); err != nil {
+		t.Fatal(err)
+	}
+	// Two more deploys prune the first deployment; the setting stays.
+	for range 2 {
+		if _, err := st.Deploy("docs", pack(t, src), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A fresh Store over the same root (a restart) still sees it.
+	st = &Store{Root: root}
+	if cfg, err := st.Settings("docs"); err != nil || !cfg.Public {
+		t.Fatalf("Settings after deploys = %+v, %v", cfg, err)
+	}
+	if sites, _ := st.Sites(); len(sites) != 1 || !sites[0].Public {
+		t.Fatalf("Sites = %+v", sites)
+	}
+
+	if err := st.SetPublic("docs", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := st.Settings("docs"); cfg.Public {
+		t.Fatal("still public after SetPublic(false)")
+	}
+
+	// Deleting a site drops its settings: a redeploy starts private.
+	_ = st.SetPublic("docs", true)
+	if err := st.Delete("docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Deploy("docs", pack(t, src), nil); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := st.Settings("docs"); cfg.Public {
+		t.Fatal("redeployed site inherited public from a deleted one")
+	}
+}
