@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rosskukulinski/tailscale-pages/internal/store"
@@ -41,6 +42,24 @@ func TestActionScript(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	})
+
+	// Stand-in GitHub REST API for marking the PR's deployments inactive.
+	var (
+		ghMu    sync.Mutex
+		ghCalls []string
+	)
+	record := func(call string) { ghMu.Lock(); ghCalls = append(ghCalls, call); ghMu.Unlock() }
+	calls := func() string { ghMu.Lock(); defer ghMu.Unlock(); return strings.Join(ghCalls, "\n") }
+	mux.HandleFunc("GET /repos/octo/My_Docs.site/deployments", func(w http.ResponseWriter, r *http.Request) {
+		record("list " + r.URL.Query().Get("environment") + " " + r.URL.Query().Get("ref") + " " + r.Header.Get("Authorization"))
+		writeJSON(w, 200, []map[string]int{{"id": 7}, {"id": 8}})
+	})
+	mux.HandleFunc("POST /repos/octo/My_Docs.site/deployments/{id}/statuses", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ State string }
+		json.NewDecoder(r.Body).Decode(&body)
+		record("status " + r.PathValue("id") + " " + body.State + " " + r.Header.Get("Authorization"))
+		writeJSON(w, 201, map[string]string{"state": body.State})
+	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
@@ -63,6 +82,7 @@ func TestActionScript(t *testing.T) {
 			"GITHUB_SHA=1111111111111111", "GITHUB_REF=refs/heads/main", "GITHUB_RUN_ID=99",
 			"GITHUB_EVENT_NAME="+eventName, "GITHUB_EVENT_PATH="+event,
 			"GITHUB_OUTPUT="+out, "GITHUB_STEP_SUMMARY="+summary,
+			"GITHUB_API_URL="+ts.URL, "INPUT_GITHUB_TOKEN=gh-token", "INPUT_ENVIRONMENT=preview",
 		)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("action.sh %s/%s: %v\n%s", eventName, command, err, b)
@@ -101,10 +121,27 @@ func TestActionScript(t *testing.T) {
 		t.Fatalf("sites after PR = %s", b)
 	}
 
-	// PR closed → preview deleted; deleting again is a no-op
-	run("pull_request", "delete")
+	if c := calls(); c != "" {
+		t.Fatalf("deploys called the GitHub API: %q", c)
+	}
+
+	// PR closed → preview deleted and its deployments marked inactive
 	run("pull_request", "delete")
 	if sites, _ = st.Sites(); len(sites) != 1 {
 		t.Fatalf("preview not deleted: %v", sites)
+	}
+	want := []string{
+		"list preview feature/x Bearer gh-token",
+		"status 7 inactive Bearer gh-token",
+		"status 8 inactive Bearer gh-token",
+	}
+	if c := calls(); c != strings.Join(want, "\n") {
+		t.Fatalf("GitHub API calls = %q, want %q", c, want)
+	}
+
+	// deleting again is a no-op for the site
+	run("pull_request", "delete")
+	if sites, _ = st.Sites(); len(sites) != 1 {
+		t.Fatalf("sites after second delete: %v", sites)
 	}
 }

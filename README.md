@@ -140,6 +140,8 @@ jobs:
 | `command`         | `deploy`        | `deploy` or `delete` |
 | `oauth-client-id`, `oauth-secret` | empty | join the tailnet via `tailscale/github-action`; omit if you connect yourself |
 | `tags`            | `tag:ci`        | tags for the ephemeral runner node |
+| `github-token`    | `github.token`  | on `delete`, marks the PR's GitHub deployments inactive |
+| `environment`     | `preview`       | environment whose deployments `delete` marks inactive |
 
 Outputs: `page_url`, `site`, `deployment`. Each run also writes a job summary.
 
@@ -148,6 +150,13 @@ is a complete workflow: pushes to `main` deploy the site, every PR gets
 `https://<repo>-pr-<n>.<tailnet>.ts.net` with a "View deployment" link on the
 PR, and the preview is deleted when the PR closes. Use a glob grant
 (`"<repo>-pr-*"`) so CI can manage only its own previews.
+
+When it deletes a preview, the action also marks the PR's deployments in the
+`environment` input's environment (default `preview`) inactive, so the "View
+deployment" link stops pointing at a removed hostname. The job running
+`command: delete` needs `permissions: { deployments: write }`, as
+`cleanup-preview` in the example has. Without it the site is still deleted and
+the action logs a warning.
 
 **Setup:** create a Tailscale OAuth client (scope: `auth_keys`, tag `tag:ci`),
 store it as `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET` secrets, and add the
