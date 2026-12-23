@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/rosskukulinski/tailscale-pages/internal/branchsync"
 	"github.com/rosskukulinski/tailscale-pages/internal/client"
 	"github.com/rosskukulinski/tailscale-pages/internal/server"
 	"github.com/rosskukulinski/tailscale-pages/internal/store"
@@ -93,6 +95,9 @@ func serveCmd(ctx context.Context, args []string) error {
 	keep := fs.Int("keep", 3, "deployments to retain per site")
 	maxUpload := fs.Int64("max-upload-mb", 512, "max compressed upload size in MiB")
 	verbose := fs.Bool("verbose", false, "log tsnet internals")
+	sitesConfig := fs.String("sites-config", env("TSPAGES_SITES_CONFIG", ""), "sites.yaml mapping sites to GitHub branches to deploy from (optional)")
+	pollInterval := fs.Duration("poll-interval", 60*time.Second, "how often to check branches in -sites-config")
+	githubAPI := fs.String("github-api", env("TSPAGES_GITHUB_API", branchsync.DefaultAPI), "GitHub REST API base URL (for GitHub Enterprise Server)")
 	_ = fs.Parse(args)
 
 	var users []string
@@ -103,6 +108,36 @@ func serveCmd(ctx context.Context, args []string) error {
 	}
 
 	st := &store.Store{Root: *dataDir, Keep: *keep}
+	var branchSync func(context.Context, func(string))
+	if *sitesConfig != "" {
+		sites, err := branchsync.LoadConfig(*sitesConfig)
+		if err != nil {
+			return err
+		}
+		for _, s := range sites {
+			if *prefix+s.Site == *controlHost {
+				return fmt.Errorf("%s: site %q would use the control plane's hostname", *sitesConfig, s.Site)
+			}
+		}
+		if u, err := url.Parse(*githubAPI); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("-github-api: invalid URL %q", *githubAPI)
+		}
+		if *pollInterval < time.Second {
+			return fmt.Errorf("-poll-interval must be at least 1s")
+		}
+		log.Printf("branch-sync: %d site(s) from %s, every %s", len(sites), *sitesConfig, *pollInterval)
+		branchSync = func(ctx context.Context, deployed func(string)) {
+			(&branchsync.Syncer{
+				Store:    st,
+				Sites:    sites,
+				API:      *githubAPI,
+				Token:    os.Getenv("TSPAGES_GITHUB_TOKEN"),
+				Interval: *pollInterval,
+				MaxBytes: *maxUpload << 20,
+				Deployed: deployed,
+			}).Run(ctx)
+		}
+	}
 	srv := server.New(server.Config{
 		Store:       st,
 		StateDir:    filepath.Join(*dataDir, "tsnet"),
@@ -113,6 +148,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		AllowUsers:  users,
 		MaxUpload:   *maxUpload << 20,
 		Verbose:     *verbose,
+		BranchSync:  branchSync,
 	})
 	return srv.Run(ctx)
 }
