@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/archive"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/archive"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 func deploySite(t *testing.T, st *store.Store, name, index string) string {

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // TestActionScript runs scripts/action.sh (the GitHub Action) against a

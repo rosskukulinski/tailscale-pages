@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Security problems go through a [private advisory](https://github.com/rosskukulinski/tailscale-pages/security/advisories/new), not an issue.
+        Security problems go through a [private advisory](https://github.com/rosskukulinski/tspages/security/advisories/new), not an issue.
         Don't paste auth keys, OAuth secrets or your tailnet's name; `tailnet-name.ts.net` is fine.
   - type: textarea
     id: what

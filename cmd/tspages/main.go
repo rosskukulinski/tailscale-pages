@@ -23,16 +23,16 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/branchsync"
-	"github.com/rosskukulinski/tailscale-pages/internal/client"
-	"github.com/rosskukulinski/tailscale-pages/internal/server"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/branchsync"
+	"github.com/rosskukulinski/tspages/internal/client"
+	"github.com/rosskukulinski/tspages/internal/server"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const defaultCapability = "github.com/rosskukulinski/tailscale-pages"
+const defaultCapability = "github.com/rosskukulinski/tspages"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -70,7 +70,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Tailscale Pages: static site hosting on your tailnet.
+	fmt.Fprint(os.Stderr, `tspages: static site hosting on your tailnet.
 
 Usage:
   tspages serve  [flags]          run the daemon

@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report security problems privately, through GitHub's
-[private vulnerability reporting](https://github.com/rosskukulinski/tailscale-pages/security/advisories/new).
+[private vulnerability reporting](https://github.com/rosskukulinski/tspages/security/advisories/new).
 Don't open a public issue, pull request or discussion for them.
 
 Include what you found, how to reproduce it, and which version or commit

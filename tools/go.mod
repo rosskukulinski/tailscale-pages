@@ -1,7 +1,7 @@
 // Lint tools for `make lint` (staticcheck, govulncheck), kept out of the
 // main module so their dependencies never change what tspages builds
 // against. Dependabot bumps them.
-module github.com/rosskukulinski/tailscale-pages/tools
+module github.com/rosskukulinski/tspages/tools
 
 go 1.27.5
 

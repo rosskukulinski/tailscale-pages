@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // fakeGitHub stands in for the GitHub REST API: one repo, one branch.

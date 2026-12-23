@@ -12,8 +12,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/archive"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/archive"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // DeployResult is the control plane's response to a deploy.

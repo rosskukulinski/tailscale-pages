@@ -1,5 +1,5 @@
 # When a release is published (by hand, from release.yml's draft), point
-# the action's major tag at it, so `uses: rosskukulinski/tailscale-pages@v0`
+# the action's major tag at it, so `uses: rosskukulinski/tspages@v0`
 # picks it up, and move the image's :X.Y and :latest tags to it.
 # Pre-releases leave both alone.
 name: release-published

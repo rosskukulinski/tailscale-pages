@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // Actions recorded in the log.

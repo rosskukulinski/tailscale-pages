@@ -24,8 +24,8 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/audit"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/audit"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 // Config configures a Server.
@@ -271,12 +271,12 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 var indexTmpl = template.Must(template.New("index").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><title>Tailscale Pages</title>
+<html><head><meta charset="utf-8"><title>tspages</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #ddd}
 code{font-size:.9em}</style></head><body>
-<h1>Tailscale Pages</h1>
+<h1>tspages</h1>
 {{if .}}<table><tr><th>Site</th><th>Source</th><th>Updated</th></tr>
 {{range .}}{{$dep := .Deployment}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}} (starting){{end}}
 <br><small><a href="/sites/{{.Name}}">history</a></small></td>

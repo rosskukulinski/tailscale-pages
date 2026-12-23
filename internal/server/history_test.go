@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosskukulinski/tailscale-pages/internal/archive"
-	"github.com/rosskukulinski/tailscale-pages/internal/audit"
-	"github.com/rosskukulinski/tailscale-pages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/archive"
+	"github.com/rosskukulinski/tspages/internal/audit"
+	"github.com/rosskukulinski/tspages/internal/store"
 )
 
 func TestSiteTemplate(t *testing.T) {

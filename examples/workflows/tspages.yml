@@ -1,4 +1,4 @@
-# Copy to .github/workflows/tailscale-pages.yml in a site's repo.
+# Copy to .github/workflows/tspages.yml in a site's repo.
 #
 # Setup (once per repo or org):
 #   - secrets.TS_OAUTH_CLIENT_ID / secrets.TS_OAUTH_SECRET: a Tailscale OAuth
@@ -8,7 +8,7 @@
 # Pushes to main deploy <repo>. Pull requests deploy <repo>-pr-<n>, and the
 # preview is deleted when the PR closes. Fork PRs get no secrets, so they
 # don't get previews.
-name: Tailscale Pages
+name: tspages
 
 on:
   push:
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tailscale-pages-${{ github.event.pull_request.number || github.ref }}
+  group: tspages-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     environment:
-      name: ${{ github.event_name == 'pull_request' && 'preview' || 'tailscale-pages' }}
+      name: ${{ github.event_name == 'pull_request' && 'preview' || 'tspages' }}
       url: ${{ steps.pages.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
       # - run: npm ci && npm run build
 
       - id: pages
-        uses: rosskukulinski/tailscale-pages@v0
+        uses: rosskukulinski/tspages@v0
         with:
           server: ${{ vars.TSPAGES_SERVER }}
           path: dist
@@ -52,7 +52,7 @@ jobs:
     permissions:
       deployments: write # mark the PR's "preview" deployment inactive
     steps:
-      - uses: rosskukulinski/tailscale-pages@v0
+      - uses: rosskukulinski/tspages@v0
         with:
           command: delete
           server: ${{ vars.TSPAGES_SERVER }}

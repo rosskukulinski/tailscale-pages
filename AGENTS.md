@@ -1,4 +1,4 @@
-# Working on Tailscale Pages
+# Working on tspages
 
 Notes for agents (and people) changing this repo. The README covers what the
 project is and how it's used. The release and CI automation is borrowed from
@@ -96,7 +96,7 @@ stop. Swap the label for `needs-decision` and comment with the question.
 3. `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`. `release.yml`
    reruns the check and CI's gates, builds the tarballs (`scripts/dist.sh`,
    which smoke-tests the linux/amd64 binary) and the image, attests both,
-   pushes `ghcr.io/rosskukulinski/tailscale-pages:X.Y.Z` (only that tag),
+   pushes `ghcr.io/rosskukulinski/tspages:X.Y.Z` (only that tag),
    and attaches the tarballs to a **draft** release.
 4. Review the draft (notes, assets) and publish it. Publishing moves the
    action's major tag (`v0`) and the image's `:X.Y` and `:latest` to the
@@ -104,5 +104,5 @@ stop. Swap the label for `needs-decision` and comment with the question.
    Pre-releases (`vX.Y.Z-rc.1`) move none of them.
 
 Anyone can verify an artifact:
-`gh attestation verify tspages_X.Y.Z_linux_amd64.tar.gz -R rosskukulinski/tailscale-pages`
-(or `oci://ghcr.io/rosskukulinski/tailscale-pages:X.Y.Z`).
+`gh attestation verify tspages_X.Y.Z_linux_amd64.tar.gz -R rosskukulinski/tspages`
+(or `oci://ghcr.io/rosskukulinski/tspages:X.Y.Z`).

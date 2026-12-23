@@ -14,7 +14,7 @@
 #   release   drafts the release with notes generated from merged PRs,
 #             grouped by label (.github/release.yml), uploads the tarballs,
 #             and verifies their attestations the way a user would:
-#               gh attestation verify <file> -R rosskukulinski/tailscale-pages
+#               gh attestation verify <file> -R rosskukulinski/tspages
 #
 # Rehearsal: `gh workflow run release.yml -f rehearsal=true` (any ref) runs
 # setup, gates, binaries and the image build with version

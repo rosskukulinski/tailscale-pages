@@ -1,8 +1,11 @@
-# Tailscale Pages
+# tspages
 
 GitHub Pages for your tailnet. Push a directory of static files and get a
 private HTTPS site at `https://<site>.<tailnet>.ts.net`. Only devices on your
 tailnet can reach it.
+
+tspages is a community project. It is not affiliated with or endorsed by
+Tailscale Inc. Tailscale is a trademark of Tailscale Inc.
 
 ```console
 $ tspages deploy ./dist --site docs
@@ -67,17 +70,22 @@ https://docs.tailnet-name.ts.net
      {
        "src": ["autogroup:admin"],
        "dst": ["tag:pages"],
-       "app": {"github.com/rosskukulinski/tailscale-pages": [{"deploy": ["*"]}]},
+       "app": {"github.com/rosskukulinski/tspages": [{"deploy": ["*"]}]},
      },
      // GitHub Actions runners (see "GitHub" below)
      {"src": ["tag:ci"], "dst": ["tag:pages"], "ip": ["tcp:443"]},
      {
        "src": ["tag:ci"],
        "dst": ["tag:pages"],
-       "app": {"github.com/rosskukulinski/tailscale-pages": [{"deploy": ["docs", "docs-pr-*"]}]},
+       "app": {"github.com/rosskukulinski/tspages": [{"deploy": ["docs", "docs-pr-*"]}]},
      },
    ],
    ```
+
+   Upgrading from v0.1.0: the capability was
+   `github.com/rosskukulinski/tailscale-pages`. Rename it in your grants, or
+   start the server with `--capability github.com/rosskukulinski/tailscale-pages`
+   (or `TSPAGES_CAPABILITY`) to keep the old one.
 
 3. Create an auth key that is **tagged `tag:pages`, reusable, pre-approved,
    and not ephemeral**. Each new site registers a new node with it.
@@ -89,10 +97,10 @@ to see what the server thinks you are.
 ## Install
 
 - **Binaries:** download `tspages_<version>_<os>_<arch>.tar.gz` from
-  [Releases](https://github.com/rosskukulinski/tailscale-pages/releases)
-  (`gh release download -R rosskukulinski/tailscale-pages -p '*darwin_arm64*'`).
-- **Container:** `ghcr.io/rosskukulinski/tailscale-pages:<version>` (linux/amd64, linux/arm64).
-- **Source:** `go install github.com/rosskukulinski/tailscale-pages/cmd/tspages@latest`.
+  [Releases](https://github.com/rosskukulinski/tspages/releases)
+  (`gh release download -R rosskukulinski/tspages -p '*darwin_arm64*'`).
+- **Container:** `ghcr.io/rosskukulinski/tspages:<version>` (linux/amd64, linux/arm64).
+- **Source:** `go install github.com/rosskukulinski/tspages/cmd/tspages@latest`.
 
 ## Run it
 
@@ -106,7 +114,7 @@ Or run it locally: `TS_AUTHKEY=... make run`.
 ## Deploy
 
 ```sh
-go install github.com/rosskukulinski/tailscale-pages/cmd/tspages@latest
+go install github.com/rosskukulinski/tspages/cmd/tspages@latest
 export TSPAGES_SERVER=https://pages.<tailnet>.ts.net
 
 tspages deploy ./examples/hello              # site name defaults to dir name
@@ -127,7 +135,7 @@ ref and run URL with the deployment.
 
 ## GitHub
 
-The repo doubles as a GitHub Action, the Tailscale Pages counterpart of
+The repo doubles as a GitHub Action, the tspages counterpart of
 `actions/deploy-pages`. The runner joins your tailnet as an ephemeral `tag:ci`
 node and pushes the built site. Nothing on the tailnet has to be exposed to
 GitHub, and no webhooks or Funnel are involved.
@@ -137,13 +145,13 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     environment:
-      name: tailscale-pages
+      name: tspages
       url: ${{ steps.pages.outputs.page_url }}   # "View deployment" button in GitHub
     steps:
       - uses: actions/checkout@v4
       - run: npm ci && npm run build
       - id: pages
-        uses: rosskukulinski/tailscale-pages@v0
+        uses: rosskukulinski/tspages@v0
         with:
           server: https://pages.<tailnet>.ts.net
           path: dist
@@ -165,7 +173,7 @@ jobs:
 
 Outputs: `page_url`, `site`, `deployment`. Each run also writes a job summary.
 
-**PR previews.** [`examples/workflows/tailscale-pages.yml`](examples/workflows/tailscale-pages.yml)
+**PR previews.** [`examples/workflows/tspages.yml`](examples/workflows/tspages.yml)
 is a complete workflow: pushes to `main` deploy the site, every PR gets
 `https://<repo>-pr-<n>.<tailnet>.ts.net` with a "View deployment" link on the
 PR, and the preview is deleted when the PR closes. Use a glob grant
@@ -291,20 +299,20 @@ examples/           sample site + workflow
 
 ## Roadmap
 
-Tracked as [issues](https://github.com/rosskukulinski/tailscale-pages/issues).
+Tracked as [issues](https://github.com/rosskukulinski/tspages/issues).
 `agent-ready` issues are scoped and decided; `needs-decision` issues are
 waiting on a design call (see [AGENTS.md](AGENTS.md)).
 
 - [x] GitHub Action with PR previews
-- [x] `tspages rollback` ([#1](https://github.com/rosskukulinski/tailscale-pages/issues/1))
-- [ ] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tailscale-pages/issues/2))
-- [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tailscale-pages/issues/3))
-- [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tailscale-pages/issues/4))
-- [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tailscale-pages/issues/5))
-- [ ] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tailscale-pages/issues/6))
-- [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
-- [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tailscale-pages/issues/8))
-- [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tailscale-pages/issues/9))
+- [x] `tspages rollback` ([#1](https://github.com/rosskukulinski/tspages/issues/1))
+- [ ] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tspages/issues/2))
+- [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tspages/issues/3))
+- [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tspages/issues/4))
+- [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tspages/issues/5))
+- [ ] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tspages/issues/6))
+- [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tspages/issues/7))
+- [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tspages/issues/8))
+- [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tspages/issues/9))
 
 ## License
 
