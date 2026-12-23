@@ -1,6 +1,7 @@
 # When a release is published (by hand, from release.yml's draft), point
 # the action's major tag at it, so `uses: rosskukulinski/tailscale-pages@v0`
-# picks it up. Pre-releases leave the major tag alone.
+# picks it up, and move the image's :X.Y and :latest tags to it.
+# Pre-releases leave both alone.
 name: release-published
 
 on:
@@ -25,8 +26,38 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
           major=${TAG%%.*}
           git tag -f "$major" "$TAG^{commit}"
           git push -f origin "refs/tags/$major"
           echo "$major -> $TAG ($(git rev-parse --short "$TAG^{commit}"))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image-tags:
+    # release.yml pushed only :X.Y.Z at tag time. Now that the release is
+    # public, point :X.Y and :latest at the same digest (no rebuild, so the
+    # provenance attestation on that digest still applies).
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move :X.Y and :latest
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          version=${TAG#v}
+          minor=${version%.*}
+          digest=$(docker buildx imagetools inspect "$IMAGE:$version" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [ -n "$digest" ] || { echo "no image $IMAGE:$version"; exit 1; }
+          docker buildx imagetools create -t "$IMAGE:$minor" -t "$IMAGE:latest" "$IMAGE@$digest"
+          echo "$IMAGE:$minor and :latest -> $version ($digest)" | tee -a "$GITHUB_STEP_SUMMARY"
