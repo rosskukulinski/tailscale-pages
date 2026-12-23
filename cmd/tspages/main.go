@@ -150,6 +150,7 @@ func serveCmd(ctx context.Context, args []string) error {
 
 	st := &store.Store{Root: *dataDir, Keep: *keep, MaxFiles: *maxFiles}
 	var branchSync func(context.Context, func(string, string, *store.Meta))
+	managed := map[string]string{} // site -> where sites.yaml deploys it from
 	if *sitesConfig != "" {
 		sites, err := branchsync.LoadConfig(*sitesConfig)
 		if err != nil {
@@ -159,6 +160,7 @@ func serveCmd(ctx context.Context, args []string) error {
 			if *prefix+s.Site == *controlHost {
 				return fmt.Errorf("%s: site %q would use the control plane's hostname", *sitesConfig, s.Site)
 			}
+			managed[s.Site] = s.Source()
 		}
 		if u, err := url.Parse(*githubAPI); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return fmt.Errorf("-github-api: invalid URL %q", *githubAPI)
@@ -194,6 +196,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		Verbose:          *verbose,
 		RequireViewGrant: *requireView,
 		BranchSync:       branchSync,
+		ManagedBy:        func(site string) string { return managed[site] },
 	})
 	return srv.Run(ctx)
 }

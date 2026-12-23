@@ -110,6 +110,7 @@ func (w *watcher) poll(ctx context.Context) error {
 		SourceURL:  sourceURL(head.Commit.HTMLURL, sha),
 		Commit:     sha,
 		Ref:        "refs/heads/" + w.site.Branch,
+		Path:       w.site.Path,
 	}
 	id, err := w.deploy(ctx, sha, meta)
 	if err != nil {
@@ -124,16 +125,27 @@ func (w *watcher) poll(ctx context.Context) error {
 	return nil
 }
 
-// live reports whether the site's current deployment is sha from this branch.
-// It reads the stored Meta, so it holds across restarts.
+// live reports whether sha (at the configured path) is already deployed:
+// either it's the site's current deployment, or it's the newest deployment
+// branch-sync made and someone rolled back from it since. A rollback pins
+// the site until the head moves. It reads the stored Meta, so it holds
+// across restarts.
 func (w *watcher) live(sha string) bool {
-	sites, err := w.s.Store.Sites()
+	deps, err := w.s.Store.Deployments(w.site.Site)
 	if err != nil {
 		return false
 	}
-	for _, st := range sites {
-		if st.Name == w.site.Site {
-			return st.Meta != nil && st.Meta.Commit == sha && st.Meta.Ref == "refs/heads/"+w.site.Branch
+	matches := func(m *store.Meta) bool {
+		return m != nil && m.Commit == sha && m.Ref == "refs/heads/"+w.site.Branch && m.Path == w.site.Path
+	}
+	for _, d := range deps {
+		if d.Current && matches(d.Meta) {
+			return true
+		}
+	}
+	for _, d := range deps { // newest first
+		if d.Meta != nil && d.Meta.DeployedBy == DeployedBy {
+			return matches(d.Meta)
 		}
 	}
 	return false

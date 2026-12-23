@@ -26,6 +26,15 @@ type Site struct {
 	Path   string `yaml:"path"`   // optional subdirectory holding the site; "" = repo root
 }
 
+// Source describes where the site is deployed from, for messages.
+func (s Site) Source() string {
+	src := "repo " + s.Repo + ", branch " + s.Branch
+	if s.Path != "" {
+		src += ", path " + s.Path
+	}
+	return src
+}
+
 type configFile struct {
 	Sites []Site `yaml:"sites"`
 }

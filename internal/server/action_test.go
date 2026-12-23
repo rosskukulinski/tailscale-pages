@@ -24,10 +24,19 @@ func TestActionScript(t *testing.T) {
 	}
 	script, _ := filepath.Abs("../../scripts/action.sh")
 	st := &store.Store{Root: t.TempDir()}
+	srv := New(Config{Store: st, ManagedBy: func(site string) string {
+		if site == "managed" {
+			return "repo octo/site, branch gh-pages"
+		}
+		return ""
+	}})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/sites", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, []any{}) })
 	mux.HandleFunc("POST /api/sites/{name}/deploy", func(w http.ResponseWriter, r *http.Request) {
+		if srv.refuseManaged(w, r.PathValue("name"), "deployed") {
+			return
+		}
 		id, err := st.Deploy(r.PathValue("name"), r.Body, metaFromHeaders(r.Header))
 		if err != nil {
 			writeError(w, 400, err)
@@ -36,6 +45,9 @@ func TestActionScript(t *testing.T) {
 		writeJSON(w, 200, deployResponse{Site: r.PathValue("name"), Deployment: id, URL: "https://" + r.PathValue("name") + ".example.ts.net"})
 	})
 	mux.HandleFunc("DELETE /api/sites/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if srv.refuseManaged(w, r.PathValue("name"), "deleted") {
+			return
+		}
 		if err := st.Delete(r.PathValue("name")); err != nil {
 			writeError(w, 404, err)
 			return
@@ -71,29 +83,42 @@ func TestActionScript(t *testing.T) {
 	event := filepath.Join(t.TempDir(), "event.json")
 	os.WriteFile(event, []byte(`{"pull_request":{"number":42,"head":{"sha":"abcdef1234567890","ref":"feature/x"}}}`), 0o644)
 
-	run := func(eventName, command string) map[string]string {
-		t.Helper()
+	exec1 := func(eventName, command, siteInput string) (map[string]string, []byte, error) {
 		dir := t.TempDir()
 		out, summary := filepath.Join(dir, "out"), filepath.Join(dir, "summary")
 		cmd := exec.Command("bash", script)
 		cmd.Env = append(os.Environ(),
-			"INPUT_SERVER="+ts.URL, "INPUT_PATH="+site, "INPUT_SITE=", "INPUT_PREVIEW=auto", "INPUT_COMMAND="+command,
+			"INPUT_SERVER="+ts.URL, "INPUT_PATH="+site, "INPUT_SITE="+siteInput, "INPUT_PREVIEW=auto", "INPUT_COMMAND="+command,
 			"GITHUB_REPOSITORY=octo/My_Docs.site", "GITHUB_SERVER_URL=https://github.com",
 			"GITHUB_SHA=1111111111111111", "GITHUB_REF=refs/heads/main", "GITHUB_RUN_ID=99",
 			"GITHUB_EVENT_NAME="+eventName, "GITHUB_EVENT_PATH="+event,
 			"GITHUB_OUTPUT="+out, "GITHUB_STEP_SUMMARY="+summary,
 			"GITHUB_API_URL="+ts.URL, "INPUT_GITHUB_TOKEN=gh-token", "INPUT_ENVIRONMENT=preview",
 		)
-		if b, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("action.sh %s/%s: %v\n%s", eventName, command, err, b)
-		}
+		combined, err := cmd.CombinedOutput()
 		b, _ := os.ReadFile(out)
 		kv := map[string]string{}
 		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 			k, v, _ := strings.Cut(line, "=")
 			kv[k] = v
 		}
+		return kv, combined, err
+	}
+	run := func(eventName, command string) map[string]string {
+		t.Helper()
+		kv, out, err := exec1(eventName, command, "")
+		if err != nil {
+			t.Fatalf("action.sh %s/%s: %v\n%s", eventName, command, err, out)
+		}
 		return kv
+	}
+
+	// A site managed by sites.yaml: deploy and delete fail with the reason.
+	for _, command := range []string{"deploy", "delete"} {
+		_, out, err := exec1("push", command, "managed")
+		if err == nil || !strings.Contains(string(out), "HTTP 409") || !strings.Contains(string(out), "managed by sites.yaml (repo octo/site, branch gh-pages)") {
+			t.Fatalf("action.sh %s of a managed site: err=%v\n%s", command, err, out)
+		}
 	}
 
 	// push → production site named after the repo, normalized
