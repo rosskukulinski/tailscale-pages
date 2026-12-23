@@ -81,6 +81,12 @@ type Server struct {
 	whoIs        whoIsFunc
 	listenFunnel func(*node) (net.Listener, error)
 	closeFunnel  func(*node, net.Listener) error
+
+	// Read deadlines the control plane sets on each request (bodyTimeout)
+	// and on an authorized deploy upload (deployTimeout). Fields so tests
+	// can shorten them; New sets controlBodyTimeout and deployBodyTimeout.
+	bodyTimeout   time.Duration
+	deployTimeout time.Duration
 }
 
 // pending is a site node that is starting. Callers of ensureSite for the
@@ -121,12 +127,14 @@ type node struct {
 // New returns a Server for cfg.
 func New(cfg Config) *Server {
 	s := &Server{
-		cfg:          cfg,
-		sites:        map[string]*node{},
-		starting:     map[string]*pending{},
-		audit:        auditLog(cfg.Store),
-		listenFunnel: tsnetListenFunnel,
-		closeFunnel:  tsnetCloseFunnel,
+		cfg:           cfg,
+		sites:         map[string]*node{},
+		starting:      map[string]*pending{},
+		audit:         auditLog(cfg.Store),
+		listenFunnel:  tsnetListenFunnel,
+		closeFunnel:   tsnetCloseFunnel,
+		bodyTimeout:   controlBodyTimeout,
+		deployTimeout: deployBodyTimeout,
 	}
 	s.startNode = s.startTSNode
 	return s
@@ -246,12 +254,69 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 		ts.Close()
 		return nil, err
 	}
-	main := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	redirect := &http.Server{Handler: redirectHTTPS(n.fqdn), ReadHeaderTimeout: 10 * time.Second}
+	timeouts := siteTimeouts
+	if hostname == s.cfg.ControlHost {
+		timeouts = controlTimeouts
+	}
+	main := newHTTPServer(h, timeouts)
+	redirect := newHTTPServer(redirectHTTPS(n.fqdn), redirectTimeouts)
 	go main.Serve(tlsLn)
 	go redirect.Serve(plainLn)
 	n.servers = []*http.Server{main, redirect}
 	return n, nil
+}
+
+// Server timeouts. Every connection that sits idle between requests for
+// idleTimeout is closed, so a client can't hold goroutines and buffers open
+// for ever.
+//
+//   - Site servers (tailnet and Funnel) and port-80 redirectors never read
+//     a request body, so ReadTimeout bounds headers and body at 30s.
+//   - Redirectors also get a WriteTimeout; their responses are tiny. Site
+//     servers get none: a large file to a slow client is legitimate.
+//   - The control plane gets no server-wide ReadTimeout, since a deploy
+//     upload can take minutes. controlMiddleware sets a per-request read
+//     deadline of controlBodyTimeout instead, and handleDeploy extends it
+//     to deployBodyTimeout once the caller is authorized. That is longer
+//     than the CLI's 10-minute limit, so a deploy the CLI still waits for
+//     is never cut off by the server.
+const (
+	readHeaderTimeout    = 10 * time.Second
+	idleTimeout          = 2 * time.Minute
+	siteReadTimeout      = 30 * time.Second
+	redirectWriteTimeout = 30 * time.Second
+	controlBodyTimeout   = 30 * time.Second
+	deployBodyTimeout    = 15 * time.Minute
+)
+
+// serverTimeouts are the http.Server timeouts newHTTPServer sets. Zero
+// means none.
+type serverTimeouts struct {
+	ReadHeader, Read, Write, Idle time.Duration
+}
+
+var (
+	siteTimeouts     = serverTimeouts{ReadHeader: readHeaderTimeout, Read: siteReadTimeout, Idle: idleTimeout}
+	redirectTimeouts = serverTimeouts{ReadHeader: readHeaderTimeout, Read: siteReadTimeout, Write: redirectWriteTimeout, Idle: idleTimeout}
+	controlTimeouts  = serverTimeouts{ReadHeader: readHeaderTimeout, Idle: idleTimeout}
+)
+
+// newHTTPServer builds every http.Server tspages runs: tailnet TLS, port
+// 80 and Funnel.
+func newHTTPServer(h http.Handler, t serverTimeouts) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: t.ReadHeader,
+		ReadTimeout:       t.Read,
+		WriteTimeout:      t.Write,
+		IdleTimeout:       t.Idle,
+	}
+}
+
+// setReadDeadline sets the deadline for reading r's body. Test recorders
+// don't support it; real connections (HTTP/1 and HTTP/2) do.
+func setReadDeadline(w http.ResponseWriter, d time.Duration) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(d))
 }
 
 func (n *node) close() {
@@ -437,7 +502,25 @@ func (s *Server) controlHandler() http.Handler {
 	// that header, whose Origin isn't the Host. Requests with neither (the
 	// CLI, curl, the Action) pass. No trusted origins, no CORS: the failing
 	// preflight is what keeps DELETE out of reach.
-	return http.NewCrossOriginProtection().Handler(mux)
+	// controlMiddleware is outermost so 403s get the baseline headers too.
+	return s.controlMiddleware(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// controlMiddleware sets the control plane's baseline response headers and
+// the default read deadline for each request (see controlBodyTimeout).
+// The pages use one inline <style> and no scripts; no-referrer keeps the
+// control plane's hostname from the hosts of the commit and run links the
+// index shows.
+func (s *Server) controlMiddleware(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("Referrer-Policy", "no-referrer")
+		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+		hd.Set("Strict-Transport-Security", "max-age=31536000")
+		setReadDeadline(w, s.bodyTimeout)
+		h.ServeHTTP(w, r)
+	})
 }
 
 type siteInfo struct {
@@ -545,6 +628,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if s.refuseManaged(w, name, "deployed") {
 		return
 	}
+	setReadDeadline(w, s.deployTimeout) // uploads can take minutes
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload)
 	meta := metaFromHeaders(r.Header)
 	meta.DeployedBy = who

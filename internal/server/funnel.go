@@ -96,12 +96,12 @@ func (s *Server) setFunnel(n *node, on bool) error {
 		}
 		return fmt.Errorf("enabling Funnel on %s: %w", n.hostname, err)
 	}
-	hs := &http.Server{
-		Handler:           n.handler, // the node's own handler: same rules, headers and gzip
-		ReadHeaderTimeout: 10 * time.Second,
-		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, funnelConnKey{}, true)
-		},
+	// The node's own handler: same rules, headers and gzip. Same timeouts
+	// as the tailnet site server, which matter most here: anyone on the
+	// internet can open connections.
+	hs := newHTTPServer(n.handler, siteTimeouts)
+	hs.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return context.WithValue(ctx, funnelConnKey{}, true)
 	}
 	go hs.Serve(ln)
 	n.funnelLn, n.funnelSrv = ln, hs
