@@ -416,7 +416,15 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/sites/{name}", s.handleDelete)
 	mux.HandleFunc("POST /api/sites/{name}/publish", s.handlePublish)
 	mux.HandleFunc("POST /api/sites/{name}/unpublish", s.handleUnpublish)
-	return mux
+	// The whole mux, so routes added later are covered too. Callers are
+	// identified by source address, so without this any page a deployer
+	// opens could deploy as them. It rejects state-changing requests whose
+	// Sec-Fetch-Site isn't same-origin or none (same-site included: every
+	// site on the tailnet is same-site with the control plane), or, without
+	// that header, whose Origin isn't the Host. Requests with neither (the
+	// CLI, curl, the Action) pass. No trusted origins, no CORS: the failing
+	// preflight is what keeps DELETE out of reach.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 type siteInfo struct {
