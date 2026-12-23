@@ -142,6 +142,9 @@ func TestPollDeploysAndUsesETag(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "link")); err == nil {
 		t.Fatal("symlink from tarball was deployed")
 	}
+	if e, ok := s.Store.Manifest(dir).File("css/a.css"); !ok || e.SHA256 == "" {
+		t.Fatalf("branch deploy has no manifest entry for css/a.css: %+v", e)
+	}
 	sites, _ := s.Store.Sites()
 	m := sites[0].Meta
 	if m == nil || m.Commit != sha1 || m.Ref != "refs/heads/gh-pages" || m.SourceURL != "https://github.com/o/r" || m.DeployedBy != DeployedBy {

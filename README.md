@@ -36,6 +36,19 @@ https://docs.tailnet-name.ts.net
   allowlist).
 - **Pages semantics.** `/foo/` serves `foo/index.html`, `/foo` serves `foo.html`,
   `404.html` is the custom not-found page, and `http://` redirects to `https://`.
+- **Compression and caching.** At deploy time, text files (`.html`, `.css`,
+  `.js`, `.json`, `.svg`, `.xml`, `.txt`, `.wasm`) over 1 KiB get a gzip copy,
+  served with `Content-Encoding: gzip` when the browser accepts it (Range
+  requests always get the uncompressed file). Each file's sha256 is its
+  strong `ETag` (the gzip copy's ETag ends in `-gzip`), so revalidation
+  returns `304 Not Modified`. HTML and other files get `Cache-Control:
+  no-cache` (always revalidate). Files with a content hash in their name get
+  `Cache-Control: public, max-age=31536000, immutable`: the name must end in
+  `-` plus 8 or more of `[A-Za-z0-9_-]` including at least one digit, then a
+  single extension, as Vite (`index-B1x_3kL9.js`) and webpack
+  (`main-3f2a1b4c.js`) emit. Don't give a file a name like that unless its
+  content never changes under it. The gzip copies and the manifest of hashes
+  are kept beside the deployment (`assets/<id>/`), never in the served tree.
 
 ## Tailnet setup
 
@@ -274,7 +287,7 @@ waiting on a design call (see [AGENTS.md](AGENTS.md)).
 - [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tailscale-pages/issues/4))
 - [ ] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tailscale-pages/issues/5))
 - [ ] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tailscale-pages/issues/6))
-- [ ] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
+- [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tailscale-pages/issues/7))
 - [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tailscale-pages/issues/8))
 - [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tailscale-pages/issues/9))
 

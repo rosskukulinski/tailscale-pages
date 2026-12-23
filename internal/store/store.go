@@ -4,6 +4,7 @@
 //
 //	<root>/sites/<name>/deployments/<id>/...   immutable deployment trees
 //	<root>/sites/<name>/current -> deployments/<id>   atomically swapped symlink
+//	<root>/sites/<name>/assets/<id>/...       manifest and gzip copies (manifest.go)
 package store
 
 import (
@@ -44,6 +45,9 @@ type Store struct {
 	MaxBytes int64 // max extracted size of one deployment; default 1 GiB
 
 	mu sync.Mutex // serializes symlink swaps and pruning
+
+	mmu       sync.Mutex
+	manifests map[string]*Manifest // by deployment dir
 }
 
 // Site describes a site's live deployment.
@@ -167,11 +171,27 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return "", err
 	}
-	if err := extract(tmp, r, s.maxBytes()); err != nil {
+	assets := filepath.Join(s.siteDir(name), "assets")
+	if err := os.MkdirAll(assets, 0o755); err != nil {
+		return "", err
+	}
+	tmpAssets, err := os.MkdirTemp(assets, ".incoming-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpAssets) // no-op once renamed
+	if err := os.Chmod(tmpAssets, 0o755); err != nil {
+		return "", err
+	}
+	m, err := extract(tmp, filepath.Join(tmpAssets, "gzip"), r, s.maxBytes())
+	if err != nil {
 		return "", err
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "index.html")); err != nil {
 		return "", errors.New("deployment has no index.html at its root (did you deploy the right directory?)")
+	}
+	if err := writeManifest(tmpAssets, m); err != nil {
+		return "", err
 	}
 
 	id := newID()
@@ -184,7 +204,12 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 			return "", err
 		}
 	}
+	// Assets go in place first, so a live deployment always has them.
+	if err := os.Rename(tmpAssets, filepath.Join(assets, id)); err != nil {
+		return "", err
+	}
 	if err := os.Rename(tmp, filepath.Join(depDir, id)); err != nil {
+		_ = os.RemoveAll(filepath.Join(assets, id))
 		return "", err
 	}
 
@@ -357,6 +382,8 @@ func (s *Store) prune(depDir, current string) {
 	for len(old) > s.keep()-1 {
 		_ = os.RemoveAll(filepath.Join(depDir, old[0]))
 		_ = os.Remove(filepath.Join(depDir, old[0]+".json"))
+		_ = os.RemoveAll(filepath.Join(filepath.Dir(depDir), "assets", old[0]))
+		s.forgetManifest(filepath.Join(depDir, old[0]))
 		old = old[1:]
 	}
 }
@@ -381,22 +408,24 @@ func newID() string {
 
 // extract unpacks a .tar.gz into dst. Only regular files and directories are
 // written; symlinks, hardlinks and devices are ignored. Paths are confined
-// to dst.
-func extract(dst string, r io.Reader, max int64) error {
+// to dst. Gzip copies of compressible files go under gzDst, and the
+// returned manifest describes every file.
+func extract(dst, gzDst string, r io.Reader, max int64) (*Manifest, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
-		return fmt.Errorf("not a gzip stream: %w", err)
+		return nil, fmt.Errorf("not a gzip stream: %w", err)
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	m := &Manifest{Version: manifestVersion, Files: map[string]FileEntry{}}
 	var total int64
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
-			return nil
+			return m, nil
 		}
 		if err != nil {
-			return fmt.Errorf("reading archive: %w", err)
+			return nil, fmt.Errorf("reading archive: %w", err)
 		}
 		rel := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
 		if rel == "" {
@@ -406,31 +435,21 @@ func extract(dst string, r io.Reader, max int64) error {
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+				return nil, err
 			}
 		case tar.TypeReg:
 			total += h.Size
 			if total > max {
-				return fmt.Errorf("deployment exceeds %d bytes", max)
+				return nil, fmt.Errorf("deployment exceeds %d bytes", max)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+				return nil, err
 			}
-			if err := writeFile(target, tr); err != nil {
-				return err
+			e, err := writeFile(target, filepath.Join(gzDst, filepath.FromSlash(rel)), tr, h.Size)
+			if err != nil {
+				return nil, err
 			}
+			m.Files[rel] = e
 		}
 	}
-}
-
-func writeFile(target string, r io.Reader) error {
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }
