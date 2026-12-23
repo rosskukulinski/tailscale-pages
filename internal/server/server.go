@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
@@ -506,7 +507,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid site name %q", name))
 		return
 	}
-	who, err := s.authorize(r, name)
+	who, err := s.authorize(r, audit.ActionDeploy, name)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err)
 		return
@@ -553,7 +554,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid site name %q", name))
 		return
 	}
-	who, err := s.authorize(r, name)
+	who, err := s.authorize(r, audit.ActionRollback, name)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err)
 		return
@@ -589,7 +590,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	who, err := s.authorize(r, name)
+	who, err := s.authorize(r, audit.ActionDelete, name)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err)
 		return
@@ -635,7 +636,49 @@ type identity struct {
 	Login  string    `json:"login"`
 	Node   string    `json:"node"`
 	Tagged bool      `json:"tagged"`
+	Tags   []string  `json:"tags,omitempty"`
 	Rules  []capRule `json:"rules"`
+}
+
+// name is the identity as logs and the audit trail record it. A tagged
+// node is recorded by its tags, which the grant was given to, and then its
+// self-chosen node name: "tag:ci (github-runner-1234)". Anyone else is
+// recorded by login name.
+func (id *identity) name() string {
+	if !id.Tagged {
+		if id.Login != "" {
+			return id.Login
+		}
+		return id.Node
+	}
+	tags := strings.Join(id.Tags, ",")
+	switch {
+	case tags == "":
+		return id.Node
+	case id.Node == "":
+		return tags
+	}
+	return tags + " (" + id.Node + ")"
+}
+
+// identityFromWhoIs maps a WhoIs response to the caller's identity and its
+// grants of capability.
+func identityFromWhoIs(who *apitype.WhoIsResponse, capability string) (*identity, error) {
+	id := &identity{}
+	if who.Node != nil {
+		id.Node = who.Node.ComputedName
+		id.Tagged = who.Node.IsTagged()
+		id.Tags = slices.Clone(who.Node.Tags)
+	}
+	if who.UserProfile != nil && !id.Tagged {
+		id.Login = who.UserProfile.LoginName
+	}
+	var err error
+	id.Rules, err = capRules(who.CapMap, capability)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s grant: %w", capability, err)
+	}
+	return id, nil
 }
 
 func (s *Server) identify(r *http.Request) (*identity, error) {
@@ -651,31 +694,17 @@ func (s *Server) identify(r *http.Request) (*identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unknown peer: %w", err)
 	}
-	id := &identity{}
-	if who.Node != nil {
-		id.Node = who.Node.ComputedName
-		id.Tagged = who.Node.IsTagged()
-	}
-	if who.UserProfile != nil && !id.Tagged {
-		id.Login = who.UserProfile.LoginName
-	}
-	id.Rules, err = capRules(who.CapMap, s.cfg.Capability)
-	if err != nil {
-		return nil, fmt.Errorf("parsing %s grant: %w", s.cfg.Capability, err)
-	}
-	return id, nil
+	return identityFromWhoIs(who, s.cfg.Capability)
 }
 
-// authorize returns a printable identity if the caller may modify site.
-func (s *Server) authorize(r *http.Request, site string) (string, error) {
+// authorize returns a printable identity if the caller may modify site
+// (action is deploy, rollback or delete). A refusal is logged.
+func (s *Server) authorize(r *http.Request, action, site string) (string, error) {
 	id, err := s.identify(r)
 	if err != nil {
-		return "", err
+		return "", denied(r, action, site, "", err)
 	}
-	who := id.Login
-	if who == "" {
-		who = id.Node
-	}
+	who := id.name()
 	for _, rule := range id.Rules {
 		if matchAny(rule.Deploy, site) {
 			return who, nil
@@ -684,27 +713,37 @@ func (s *Server) authorize(r *http.Request, site string) (string, error) {
 	if id.Login != "" && slices.Contains(s.cfg.AllowUsers, id.Login) {
 		return who, nil
 	}
-	return "", fmt.Errorf("%s is not allowed to deploy %q (grant %s or use -allow-users)", who, site, s.cfg.Capability)
+	return "", denied(r, action, site, who, fmt.Errorf("%s is not allowed to deploy %q (grant %s or use -allow-users)", who, site, s.cfg.Capability))
 }
 
 // authorizePublic returns a printable identity if the caller may publish or
-// unpublish site. Only a grant's "public" list allows it; -allow-users
-// does not, so making a site public is always an explicit policy decision.
-func (s *Server) authorizePublic(r *http.Request, site string) (string, error) {
+// unpublish site (action). Only a grant's "public" list allows it;
+// -allow-users does not, so making a site public is always an explicit
+// policy decision. A refusal is logged.
+func (s *Server) authorizePublic(r *http.Request, action, site string) (string, error) {
 	id, err := s.identify(r)
 	if err != nil {
-		return "", err
+		return "", denied(r, action, site, "", err)
 	}
-	who := id.Login
-	if who == "" {
-		who = id.Node
-	}
+	who := id.name()
 	for _, rule := range id.Rules {
 		if matchAny(rule.Public, site) {
 			return who, nil
 		}
 	}
-	return "", fmt.Errorf("%s is not allowed to make %q public (needs \"public\": [%q] in a %s grant)", who, site, site, s.cfg.Capability)
+	return "", denied(r, action, site, who, fmt.Errorf("%s is not allowed to make %q public (needs \"public\": [%q] in a %s grant)", who, site, site, s.cfg.Capability))
+}
+
+// denied logs a refused request and returns err. It goes to the process
+// log only: audit.jsonl records successful changes and is never pruned, so
+// callers without a grant must not be able to grow it. A caller WhoIs
+// couldn't identify is logged by its address.
+func denied(r *http.Request, action, site, who string, err error) error {
+	if who == "" {
+		who = r.RemoteAddr
+	}
+	log.Printf("denied action=%s site=%s by=%s: %v", action, site, who, err)
+	return err
 }
 
 func matchAny(patterns []string, site string) bool {
@@ -750,7 +789,9 @@ func httpsURL(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	// Userinfo makes a link that reads as another host's:
+	// https://github.com@evil.example/x goes to evil.example.
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return ""
 	}
 	return strings.TrimRight(u.String(), "/")

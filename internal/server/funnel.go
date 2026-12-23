@@ -167,7 +167,11 @@ func (s *Server) setPublic(w http.ResponseWriter, r *http.Request, public bool) 
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid site name %q", name))
 		return
 	}
-	who, err := s.authorizePublic(r, name)
+	action := audit.ActionUnpublish
+	if public {
+		action = audit.ActionPublish
+	}
+	who, err := s.authorizePublic(r, action, name)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err)
 		return
