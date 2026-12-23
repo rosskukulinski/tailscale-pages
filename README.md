@@ -98,11 +98,27 @@ to see what the server thinks you are.
 
 ## Install
 
-- **Binaries:** download `tspages_<version>_<os>_<arch>.tar.gz` from
-  [Releases](https://github.com/rosskukulinski/tspages/releases)
-  (`gh release download -R rosskukulinski/tspages -p '*darwin_arm64*'`).
-- **Container:** `ghcr.io/rosskukulinski/tspages:<version>` (linux/amd64, linux/arm64).
-- **Source:** `go install github.com/rosskukulinski/tspages/cmd/tspages@latest`.
+```sh
+# macOS or Linux, with Homebrew
+brew install rosskukulinski/tap/tspages
+
+# or any Linux or macOS machine (amd64, arm64): checks the download against
+# the release's checksums.txt, installs to /usr/local/bin or ~/.local/bin
+curl -fsSL https://github.com/rosskukulinski/tspages/releases/latest/download/install.sh | sh
+
+# or from source, with Go
+go install github.com/rosskukulinski/tspages/cmd/tspages@latest
+```
+
+The same `tspages` binary runs the server and deploys to it. CI doesn't
+need it: the [GitHub Action](#github) talks to the API directly. The
+server also comes as a container image (see [Run it](#run-it)).
+
+`TSPAGES_VERSION=v0.1.0` pins the install script to a release, and
+`TSPAGES_INSTALL_DIR` picks where it goes. Tarballs for every platform are on
+[Releases](https://github.com/rosskukulinski/tspages/releases), with build
+provenance you can check:
+`gh attestation verify tspages_<version>_linux_amd64.tar.gz -R rosskukulinski/tspages`.
 
 ## Run it
 
@@ -131,7 +147,6 @@ No ports to publish: every node listens on the tailnet, not on the host.
 ## Deploy
 
 ```sh
-go install github.com/rosskukulinski/tspages/cmd/tspages@latest
 export TSPAGES_SERVER=https://pages.<tailnet>.ts.net
 
 tspages deploy ./examples/hello              # site name defaults to dir name
@@ -376,6 +391,7 @@ internal/archive/   directory → .tar.gz (client side)
 internal/client/    control-plane HTTP client
 internal/branchsync/ deploy from a GitHub branch: sites.yaml, polling, tarball rewrite
 action.yml          GitHub Action (composite) → scripts/action.sh
+scripts/            install.sh, Homebrew formula, release and CI helpers
 examples/           sample site + workflow
 ```
 

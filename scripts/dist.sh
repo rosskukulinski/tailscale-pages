@@ -3,6 +3,7 @@
 #
 #   dist/tspages_<version>_<os>_<arch>.tar.gz   (tspages, README.md, LICENSE)
 #   dist/checksums.txt
+#   dist/install.sh                             (scripts/install.sh, as a release asset)
 #
 # release.yml runs this; `make dist VERSION=v0.2.0` runs it locally.
 # Every binary is static (CGO_ENABLED=0). The one this host can run is
@@ -34,3 +35,4 @@ for target in $TARGETS; do
 	rm -r "dist/${name:?}"
 done
 (cd dist && sha256 ./*.tar.gz >checksums.txt && cat checksums.txt)
+cp scripts/install.sh dist/install.sh
