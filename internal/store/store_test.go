@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -511,4 +512,67 @@ func TestPublicSurvivesDeploys(t *testing.T) {
 	if cfg, _ := st.Settings("docs"); cfg.Public {
 		t.Fatal("redeployed site inherited public from a deleted one")
 	}
+}
+
+// Concurrent deploys of one site must not prune each other before they go
+// live (#46). afterExtract holds every deploy until all have extracted, so
+// they all contend for the rename, swap and prune at once.
+func TestConcurrentDeploysKeepCurrent(t *testing.T) {
+	for _, tc := range []struct{ keep, workers int }{{1, 2}, {1, 4}, {3, 4}, {3, 6}} {
+		t.Run(fmt.Sprintf("keep%d-workers%d", tc.keep, tc.workers), func(t *testing.T) {
+			src := writeTree(t, map[string]string{"index.html": "hi"})
+			for round := range 25 {
+				st := &Store{Root: t.TempDir(), Keep: tc.keep}
+				var extracted sync.WaitGroup
+				extracted.Add(tc.workers)
+				st.afterExtract = func() { extracted.Done(); extracted.Wait() }
+
+				bodies := make([]*bytes.Buffer, tc.workers)
+				for i := range bodies {
+					bodies[i] = pack(t, src)
+				}
+				errs := make(chan error, tc.workers)
+				for i := range tc.workers {
+					go func() {
+						_, err := st.Deploy("docs", bodies[i], nil)
+						errs <- err
+					}()
+				}
+				for range tc.workers {
+					if err := <-errs; err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				cur, err := st.Current("docs")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(cur, "index.html")); err != nil {
+					t.Fatalf("round %d: current %s has no index.html: %v", round, filepath.Base(cur), err)
+				}
+				for _, sub := range []string{"deployments", "assets"} {
+					if n := countDirs(t, filepath.Join(st.Root, "sites/docs", sub)); n != tc.keep {
+						t.Fatalf("round %d: %d directories under %s, want %d", round, n, sub, tc.keep)
+					}
+				}
+			}
+		})
+	}
+}
+
+// countDirs counts the directories in dir, skipping .incoming-* ones.
+func countDirs(t *testing.T, dir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			n++
+		}
+	}
+	return n
 }
