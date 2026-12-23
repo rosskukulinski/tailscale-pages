@@ -585,7 +585,7 @@ public repos) or raise `-poll-interval`.
 | GET    | `/`                          | tailnet| HTML site index          |
 | GET    | `/sites/{name}`              | tailnet| HTML page: retained deployments (live one marked) and the site's audit history |
 | GET    | `/api/sites`                 | tailnet| JSON list                |
-| GET    | `/api/whoami`                | tailnet| caller identity + grants |
+| GET    | `/api/whoami`                | tailnet| caller identity + grants: `login`, `node`, `tagged`, `tags` (a tagged node's ACL tags), `rules` |
 | POST   | `/api/sites/{name}/deploy`   | deploy | `application/gzip` tarball; `index.html` required at root. Optional headers `X-Tspages-Source-Url`, `-Commit`, `-Ref`, `-Run-Url` |
 | GET    | `/api/sites/{name}/deployments` | tailnet | JSON list of retained deployments, newest first (`id`, `created_at`, `current`, `meta`) |
 | POST   | `/api/sites/{name}/rollback` | deploy | optional JSON `{"deployment": "<id>"}`; default is the deployment before the current one. 404 for an unknown ID, 409 if there is no older deployment |
@@ -605,12 +605,17 @@ Every successful deploy (through the API or branch sync), rollback,
 delete, publish and unpublish appends one JSON line to `<data>/audit.jsonl`:
 `time`, `action` (`deploy`, `rollback`, `delete`, `publish`, `unpublish`),
 `site`, `deployment` (the one deployed, rolled back to, or live when the site
-was deleted, published or unpublished), `by` (login name,
-tagged node, or `branch-sync`) and that deployment's `meta`. The file is
+was deleted, published or unpublished), `by` (login name; for a tagged
+node its tags, then the node name it chose, as `tag:ci (github-runner-1234)`;
+or `branch-sync`) and that deployment's `meta`. The file is
 append-only and **never pruned**, so it outlives pruned deployments and
 deleted sites. It grows by a few hundred bytes per action; rotate or
 truncate it yourself (while `tspages serve` is stopped) if that ever
 matters.
+
+Refused deploys, rollbacks, deletes, publishes and unpublishes are not in
+the audit log; they go to the server's log as
+`denied action=deploy site=docs by=<identity>: <reason>`.
 
 ## Layout
 

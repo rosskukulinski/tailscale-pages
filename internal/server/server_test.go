@@ -43,6 +43,13 @@ func TestMetaFromHeaders(t *testing.T) {
 		t.Fatalf("unsafe run URL accepted: %q", m.RunURL)
 	}
 
+	// Userinfo would make a link that reads as GitHub's go to evil.example.
+	h.Set(hdrSourceURL, "https://github.com@evil.example/o/r")
+	h.Set(hdrRunURL, "https://github.com:x@evil.example/o/r/actions/runs/1")
+	if m := metaFromHeaders(h); m.SourceURL != "" || m.RunURL != "" {
+		t.Fatalf("URLs with userinfo accepted: %+v", m)
+	}
+
 	h.Set(hdrCommit, "not a sha")
 	h.Set(hdrRef, "has space")
 	if m := metaFromHeaders(h); m.Commit != "" || m.Ref != "" {
