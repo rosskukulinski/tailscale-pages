@@ -51,7 +51,7 @@ runs:
   steps:
     - name: Connect to tailnet
       if: inputs.oauth-client-id != ''
-      uses: tailscale/github-action@v3
+      uses: tailscale/github-action@v4
       with:
         oauth-client-id: ${{ inputs.oauth-client-id }}
         oauth-secret: ${{ inputs.oauth-secret }}
