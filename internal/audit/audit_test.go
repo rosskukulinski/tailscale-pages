@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,7 +17,7 @@ import (
 
 func TestReadMissingFile(t *testing.T) {
 	l := New(filepath.Join(t.TempDir(), "audit.jsonl"))
-	got, err := l.Read("", 10)
+	got, _, err := l.Read("", 10)
 	if err != nil || got == nil || len(got) != 0 {
 		t.Fatalf("Read = %v, %v; want empty, nil", got, err)
 	}
@@ -39,7 +40,7 @@ func TestAppendRead(t *testing.T) {
 		}
 	}
 
-	all, err := l.Read("", 100)
+	all, _, err := l.Read("", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestAppendRead(t *testing.T) {
 		t.Fatalf("first entry did not round-trip: %+v", all[4])
 	}
 
-	docs, err := l.Read("docs", 2)
+	docs, _, err := l.Read("docs", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestAppendRead(t *testing.T) {
 		t.Fatalf("Read docs limit 2: %+v", docs)
 	}
 
-	if got, _ := l.Read("nosuch", 10); len(got) != 0 {
+	if got, _, _ := l.Read("nosuch", 10); len(got) != 0 {
 		t.Fatalf("Read nosuch: %+v", got)
 	}
 }
@@ -69,7 +70,7 @@ func TestAppendSetsTime(t *testing.T) {
 	if err := l.Append(Entry{Action: ActionDeploy, Site: "docs", By: "ci"}); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := l.Read("", 1)
+	got, _, _ := l.Read("", 1)
 	if len(got) != 1 || got[0].Time.Before(before.Add(-time.Second)) {
 		t.Fatalf("time not set: %+v", got)
 	}
@@ -89,7 +90,7 @@ func TestReadSkipsBadLines(t *testing.T) {
 	f.WriteString(`{"time":"2026-01-01T00:00:00Z","action":"deploy","site":"docs","deployment":"d2","by":"ci"}`) // no trailing newline
 	f.Close()
 
-	got, err := l.Read("", 10)
+	got, _, err := l.Read("", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestParallelAppends(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 20 {
-			if _, err := l.Read("", 10); err != nil {
+			if _, _, err := l.Read("", 10); err != nil {
 				t.Error(err)
 				return
 			}
@@ -153,12 +154,106 @@ func TestParallelAppends(t *testing.T) {
 	}
 
 	for w := range workers {
-		got, err := l.Read(fmt.Sprintf("site-%d", w), 1000)
+		got, _, err := l.Read(fmt.Sprintf("site-%d", w), 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(got) != each || got[0].Deployment != fmt.Sprint(each-1) || got[each-1].Deployment != "0" {
 			t.Fatalf("site-%d: %d entries, newest %q, oldest %q", w, len(got), got[0].Deployment, got[len(got)-1].Deployment)
+		}
+	}
+}
+
+// appendRaw writes n entries for site, numbered from first, straight to p.
+func appendRaw(t *testing.T, p, site string, first, n int) {
+	t.Helper()
+	var b bytes.Buffer
+	for i := range n {
+		// Lines of varying length, so they straddle chunk boundaries.
+		fmt.Fprintf(&b, `{"time":"2026-01-01T00:00:00Z","action":"deploy","site":%q,"deployment":"%d","by":%q}`+"\n",
+			site, first+i, strings.Repeat("x", 100+i%97))
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(b.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fileSize(t *testing.T, p string) int64 {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Size()
+}
+
+// A log of many chunks, but under maxScan, is read whole and in order.
+func TestReadAcrossChunks(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	const n = 5000
+	appendRaw(t, p, "docs", 0, n)
+	if size := fileSize(t, p); size < 5*scanChunk || size > maxScan {
+		t.Fatalf("log is %d bytes; want several chunks, under maxScan", size)
+	}
+	got, truncated, err := New(p).Read("", n+1)
+	if err != nil || truncated || len(got) != n {
+		t.Fatalf("Read = %d entries, truncated %v, %v; want all %d", len(got), truncated, err, n)
+	}
+	for i, e := range got {
+		if e.Deployment != fmt.Sprint(n-1-i) {
+			t.Fatalf("entry %d is deployment %s, want %d", i, e.Deployment, n-1-i)
+		}
+	}
+}
+
+// Entries further than maxScan from the end aren't searched, and Read says
+// when that may have cost the caller some.
+func TestReadStopsAtMaxScan(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	appendRaw(t, p, "old", 0, 1)
+	const n = 40000
+	appendRaw(t, p, "docs", 0, n)
+	if size := fileSize(t, p); size < maxScan+scanChunk {
+		t.Fatalf("log is only %d bytes", size)
+	}
+	appendRaw(t, p, "new", 0, 2)
+	l := New(p)
+
+	var seen int
+	got, truncated, err := l.ReadFunc(func(Entry) bool { seen++; return false }, 10)
+	if err != nil || len(got) != 0 || !truncated {
+		t.Fatalf("no match: %d entries, truncated %v, %v", len(got), truncated, err)
+	}
+	if seen == 0 || seen > maxScan/100 {
+		t.Fatalf("searched %d entries", seen)
+	}
+
+	got, truncated, err = l.Read("old", 10)
+	if err != nil || len(got) != 0 || !truncated {
+		t.Errorf("old: %d entries, truncated %v, %v; want none, true", len(got), truncated, err)
+	}
+	got, truncated, err = l.Read("new", 10)
+	if err != nil || len(got) != 2 || !truncated {
+		t.Errorf("new: %d entries, truncated %v, %v; want 2, true", len(got), truncated, err)
+	}
+	// Reaching limit is not truncation.
+	got, truncated, err = l.Read("", 3)
+	if err != nil || len(got) != 3 || truncated || got[0].Site != "new" || got[2].Deployment != fmt.Sprint(n-1) {
+		t.Errorf("limit 3: %+v, truncated %v, %v", got, truncated, err)
+	}
+	// What is returned is contiguous up to the cut: no half line is parsed.
+	got, _, err = l.Read("docs", n)
+	if err != nil || len(got) == 0 || len(got) >= n {
+		t.Fatalf("docs: %d entries, %v", len(got), err)
+	}
+	for i, e := range got {
+		if e.Deployment != fmt.Sprint(n-1-i) {
+			t.Fatalf("entry %d is deployment %s, want %d", i, e.Deployment, n-1-i)
 		}
 	}
 }

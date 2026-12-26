@@ -11,6 +11,7 @@ package store
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -38,6 +39,14 @@ const (
 // ErrNotFound is returned when a site has no live deployment.
 var ErrNotFound = errors.New("site not found")
 
+// ErrSiteLimit is returned when a deploy would create a site beyond
+// Store.MaxSites.
+var ErrSiteLimit = errors.New("site limit reached")
+
+// maxParallelDeploys bounds how many deploys Admit lets through at once.
+// Each one may extract up to MaxBytes and gzip it.
+const maxParallelDeploys = 4
+
 // Site names double as tailnet hostnames, so they follow DNS label rules.
 var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -50,6 +59,10 @@ type Store struct {
 	Keep     int   // deployments retained per site (including current); default 3
 	MaxBytes int64 // max extracted size of one deployment; default 1 GiB
 	MaxFiles int   // max entries (files plus directories) in one deployment; default 100,000
+	MaxSites int   // max sites with a live deployment; 0 means no limit
+
+	slotsOnce sync.Once
+	slots     chan struct{} // held by admitted deploys; see Admit
 
 	// mu serializes issuing deployment IDs, renaming deployments into
 	// place, symlink swaps and pruning. Holding it from ID to prune means
@@ -184,8 +197,59 @@ func (s *Store) Sites() ([]Site, error) {
 	return out, nil
 }
 
+// checkSiteLimit returns ErrSiteLimit if name is a new site and the store
+// already holds MaxSites. Sites that exist can always be deployed, even when
+// there are more than MaxSites of them.
+func (s *Store) checkSiteLimit(name string) error {
+	if s.MaxSites <= 0 {
+		return nil
+	}
+	if _, err := s.Current(name); !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	entries, err := os.ReadDir(s.sitesDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	n := 0
+	for _, e := range entries {
+		// A failed first deploy leaves a directory without a current link.
+		if _, err := os.Lstat(filepath.Join(s.siteDir(e.Name()), currentLink)); err == nil {
+			n++
+		}
+	}
+	if n >= s.MaxSites {
+		return fmt.Errorf("%w: can't create %q, this server allows %d sites (delete one that is no longer needed, or raise -max-sites)", ErrSiteLimit, name, s.MaxSites)
+	}
+	return nil
+}
+
+// Admit waits until fewer than maxParallelDeploys deploys are running, or
+// ctx is done. Call it before reading or downloading what Deploy will
+// extract, and release once Deploy returns. A deploy that would exceed
+// MaxSites is refused with ErrSiteLimit, without waiting if that is already
+// known.
+func (s *Store) Admit(ctx context.Context, name string) (release func(), err error) {
+	if err := s.checkSiteLimit(name); err != nil {
+		return nil, err
+	}
+	s.slotsOnce.Do(func() { s.slots = make(chan struct{}, maxParallelDeploys) })
+	select {
+	case s.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// The last free site may have gone while this deploy waited.
+	if err := s.checkSiteLimit(name); err != nil {
+		<-s.slots
+		return nil, err
+	}
+	return func() { <-s.slots }, nil
+}
+
 // Deploy extracts a gzipped tarball as a new deployment of site name and
-// makes it live. It returns the deployment ID. meta may be nil.
+// makes it live. It returns the deployment ID. meta may be nil. Callers
+// that serve untrusted or concurrent deploys go through Admit first.
 func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 	if !ValidName(name) {
 		return "", fmt.Errorf("invalid site name %q", name)
@@ -238,6 +302,11 @@ func (s *Store) Deploy(name string, r io.Reader, meta *Meta) (string, error) {
 	// leaving current pointing at nothing. Extraction stays outside it.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Admit's check was only an early answer: deploys of other new sites may
+	// have gone live since. This one is exact, as sites appear under s.mu.
+	if err := s.checkSiteLimit(name); err != nil {
+		return "", err
+	}
 	id := newID()
 	if meta != nil {
 		b, err := json.MarshalIndent(meta, "", "  ")

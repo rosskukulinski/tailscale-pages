@@ -146,7 +146,7 @@ func TestTaggedDeployerRecordedByTag(t *testing.T) {
 	if err != nil || len(deps) != 1 || deps[0].Meta == nil || deps[0].Meta.DeployedBy != want {
 		t.Errorf("deployed_by: %+v %v", deps, err)
 	}
-	entries, err := srv.audit.Read("docs", 10)
+	entries, _, err := srv.audit.Read("docs", 10)
 	if err != nil || len(entries) != 1 || entries[0].By != want {
 		t.Errorf("audit: %+v %v", entries, err)
 	}
@@ -182,7 +182,7 @@ func TestRefusedRequestsAreLogged(t *testing.T) {
 		}
 	}
 	// Refusals never reach the audit log.
-	if entries, _ := srv.audit.Read("", 100); len(entries) != 0 {
+	if entries, _, _ := srv.audit.Read("", 100); len(entries) != 0 {
 		t.Errorf("audit log has refusals: %+v", entries)
 	}
 }

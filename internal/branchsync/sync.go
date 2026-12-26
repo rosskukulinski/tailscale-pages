@@ -227,6 +227,12 @@ func (w *watcher) maxBytes() int64 {
 // deploy downloads the commit tarball, rewrites it to the site root and
 // streams it into the store.
 func (w *watcher) deploy(ctx context.Context, sha string, meta *store.Meta) (string, error) {
+	// Before the download, so waiting doesn't use up the client's timeout.
+	release, err := w.s.Store.Admit(ctx, w.site.Site)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	req, err := w.request(ctx, w.repoURL()+"/tarball/"+sha)
 	if err != nil {
 		return "", err

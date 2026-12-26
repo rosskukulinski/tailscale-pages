@@ -277,9 +277,10 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 //   - The control plane gets no server-wide ReadTimeout, since a deploy
 //     upload can take minutes. controlMiddleware sets a per-request read
 //     deadline of controlBodyTimeout instead, and handleDeploy extends it
-//     to deployBodyTimeout once the caller is authorized. That is longer
-//     than the CLI's 10-minute limit, so a deploy the CLI still waits for
-//     is never cut off by the server.
+//     to deployBodyTimeout once the caller is authorized and the deploy
+//     has its turn (see storeDeploy). That is longer than the CLI's
+//     10-minute limit, so a deploy the CLI still waits for is never cut
+//     off by the server.
 const (
 	readHeaderTimeout    = 10 * time.Second
 	idleTimeout          = 2 * time.Minute
@@ -628,12 +629,14 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if s.refuseManaged(w, name, "deployed") {
 		return
 	}
-	setReadDeadline(w, s.deployTimeout) // uploads can take minutes
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload)
 	meta := metaFromHeaders(r.Header)
 	meta.DeployedBy = who
-	id, err := s.cfg.Store.Deploy(name, r.Body, meta)
-	if err != nil {
+	id, err := s.storeDeploy(w, r, name, meta)
+	if errors.Is(err, store.ErrSiteLimit) {
+		log.Printf("refused action=deploy site=%s by=%s: %v", name, who, err)
+		writeError(w, http.StatusConflict, err)
+		return
+	} else if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
@@ -647,6 +650,23 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		resp.URL = "https://" + n.fqdn
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// storeDeploy waits for the store to admit the deploy, then reads the
+// upload into it.
+func (s *Server) storeDeploy(w http.ResponseWriter, r *http.Request, name string, meta *store.Meta) (string, error) {
+	// No read deadline while waiting: on HTTP/2 one that passes fails the
+	// body for good, even if it is extended later.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	release, err := s.cfg.Store.Admit(r.Context(), name)
+	if err != nil {
+		// net/http may still drain some of the body after the response.
+		setReadDeadline(w, s.bodyTimeout)
+		return "", err
+	}
+	defer release()
+	setReadDeadline(w, s.deployTimeout) // uploads can take minutes
+	return s.cfg.Store.Deploy(name, http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload), meta)
 }
 
 func (s *Server) handleDeployments(w http.ResponseWriter, r *http.Request) {

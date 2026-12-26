@@ -201,7 +201,7 @@ func TestPublishLifecycle(t *testing.T) {
 	if rec := e.do("POST", "/api/sites/docs/unpublish", "alice@example.com", grant); rec.Code != http.StatusOK {
 		t.Fatalf("second unpublish = %d", rec.Code)
 	}
-	entries, err := e.srv.audit.Read("docs", 10)
+	entries, _, err := e.srv.audit.Read("docs", 10)
 	if err != nil {
 		t.Fatal(err)
 	}

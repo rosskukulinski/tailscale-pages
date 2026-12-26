@@ -18,6 +18,10 @@ const (
 	maxAuditLimit     = 1000
 )
 
+// hdrTruncated is set to "true" on an /api/audit response that has fewer
+// than limit entries because the search stopped before the start of the log.
+const hdrTruncated = "X-Tspages-Truncated"
+
 // auditLog is the audit log kept beside the sites in the data directory.
 func auditLog(st *store.Store) *audit.Log {
 	return audit.New(filepath.Join(st.Root, "audit.jsonl"))
@@ -80,12 +84,15 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, store.ErrNotFound)
 		return
 	}
-	entries, err := s.audit.ReadFunc(func(e audit.Entry) bool {
+	entries, truncated, err := s.audit.ReadFunc(func(e audit.Entry) bool {
 		return (site == "" || e.Site == site) && visible(e.Site)
 	}, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	if truncated {
+		w.Header().Set(hdrTruncated, "true")
 	}
 	writeJSON(w, http.StatusOK, entries)
 }
@@ -97,6 +104,7 @@ type sitePage struct {
 	PublicLive  bool // Funnel listener is up
 	Deployments []store.Deployment
 	Audit       []audit.Entry
+	Truncated   bool // the log goes back further than was searched for Audit
 }
 
 var siteTmpl = template.Must(template.New("site").Parse(`{{define "source"}}{{if .CommitURL}}<a href="{{.CommitURL}}"><code>{{.ShortCommit}}</code></a>{{end}}
@@ -121,10 +129,12 @@ code{font-size:.9em}</style></head><body>
 <td>{{if .Deployment}}<code>{{.Deployment}}</code>{{end}}{{with .Meta}}<br>{{template "source" .}}{{end}}</td>
 <td>{{.By}}</td></tr>{{end}}
 </table>{{else}}<p>No recorded changes.</p>{{end}}
+{{if .Truncated}}<p>Only the newest part of the audit log is searched; older changes may be missing here.</p>{{end}}
 </body></html>`))
 
 // handleSitePage shows a site's retained deployments and its audit
-// entries. A deleted site still has a page while its history is in the log.
+// entries. A deleted site still has a page while its history is in the part
+// of the log that is searched.
 func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !store.ValidName(name) || !s.controlVisible(r)(name) {
@@ -136,7 +146,7 @@ func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	entries, err := s.audit.Read(name, defaultAuditLimit)
+	entries, truncated, err := s.audit.Read(name, defaultAuditLimit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -145,7 +155,7 @@ func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	page := sitePage{Name: name, Deployments: deps, Audit: entries}
+	page := sitePage{Name: name, Deployments: deps, Audit: entries, Truncated: truncated}
 	if cfg, err := s.cfg.Store.Settings(name); err == nil {
 		page.Public = cfg.Public
 	}

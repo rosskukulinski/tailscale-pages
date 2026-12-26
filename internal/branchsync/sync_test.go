@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -428,5 +429,34 @@ func TestInvalidRulesRejected(t *testing.T) {
 	}
 	if _, err := s.Store.Current("docs"); err == nil {
 		t.Fatal("invalid _redirects went live")
+	}
+}
+
+// A new site past the store's site limit is refused before its tarball is
+// downloaded, and deploys once there is room.
+func TestSiteLimitRefusedBeforeDownload(t *testing.T) {
+	gh, s, deployed := setup(t, Site{Site: "docs", Repo: "o/r", Branch: "gh-pages"})
+	gh.set(sha1, map[string]string{"index.html": "v1"})
+	var blog bytes.Buffer
+	if err := rewrite(&blog, bytes.NewReader(githubTarball(t, "top", map[string]string{"index.html": "hi"})), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.Deploy("blog", &blog, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Store.MaxSites = 1
+
+	w := &watcher{s: s, site: s.Sites[0]}
+	if err := w.poll(context.Background()); !errors.Is(err, store.ErrSiteLimit) {
+		t.Fatalf("poll = %v, want ErrSiteLimit", err)
+	}
+	if _, _, tb := gh.counts(); tb != 0 || len(*deployed) != 0 {
+		t.Fatalf("%d tarball downloads, deployed %v; want none", tb, *deployed)
+	}
+	if err := s.Store.Delete("blog"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.poll(context.Background()); err != nil || len(*deployed) != 1 {
+		t.Fatalf("poll after a delete = %v, deployed %v", err, *deployed)
 	}
 }
