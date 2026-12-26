@@ -93,6 +93,12 @@ https://docs.tailnet-name.ts.net
 3. Create an auth key that is **tagged `tag:pages`, reusable, pre-approved,
    and not ephemeral**. Each new site registers a new node with it.
 
+4. Create an **OAuth client** (admin console → Settings → Trust credentials)
+   with the **`devices:core` write scope**, and pick `tag:pages` when it asks
+   for tags. `tspages serve` uses it to remove a site's device from the
+   tailnet when the site is deleted, and won't start without it
+   ([why, and what it can do](#deleted-sites-and-their-devices)).
+
 Before the grant exists, you can bootstrap with
 `TSPAGES_ALLOW_USERS=you@example.com`. Use `curl https://pages.<tailnet>.ts.net/api/whoami`
 to see what the server thinks you are.
@@ -216,11 +222,14 @@ provenance you can check:
 ## Run it
 
 ```sh
-TS_AUTHKEY=tskey-auth-... tspages serve -data ./data
+export TS_AUTHKEY=tskey-auth-...
+export TSPAGES_OAUTH_CLIENT_ID=... TSPAGES_OAUTH_CLIENT_SECRET=tskey-client-...
+tspages serve -data ./data
 ```
 
-From a checkout, `TS_AUTHKEY=... make run` does the same. Settings come from
-flags or the environment; `.env.example` lists the common ones.
+From a checkout, `make run` does the same with those variables set. Settings
+come from flags or the environment; `.env.example` lists the common ones. The
+credentials are read from the environment only, so they don't show up in `ps`.
 
 Keep the data directory. It holds the sites and each node's tailnet state,
 and if you lose it every site re-registers as a new node. A new site
@@ -232,7 +241,7 @@ account and run into Let's Encrypt's limit of 10 registrations per IP every
 ### Or in a container
 
 ```sh
-cp .env.example .env    # fill in TS_AUTHKEY
+cp .env.example .env    # fill in TS_AUTHKEY and TSPAGES_OAUTH_CLIENT_*
 docker run -d --name tspages --restart unless-stopped \
   --env-file .env -v "$PWD/data:/data" \
   ghcr.io/rosskukulinski/tspages:0.1
@@ -240,6 +249,31 @@ docker run -d --name tspages --restart unless-stopped \
 
 No ports to publish: every node listens on the tailnet, not on the host.
 `:0.1` follows 0.1.x patch releases. Pin `:0.1.0` to stay on one release.
+
+### Deleted sites and their devices
+
+Logging a node out of the tailnet only expires its key: the device stays in
+the admin console, and may keep its name. So when a site is deleted (by
+`tspages delete`, or by the Action when a PR closes), the server logs its node
+out and then deletes the device through the Tailscale API, as the OAuth client
+in `TSPAGES_OAUTH_CLIENT_ID` and `TSPAGES_OAUTH_CLIENT_SECRET`.
+
+- **It's required.** `tspages serve` exits if either variable is missing or
+  the API rejects the client. If the API can't be reached at startup, the
+  server logs that and starts anyway. **Upgrading from a version without
+  this:** create the client ([Tailnet setup](#tailnet-setup), step 4) and set
+  both variables first, or the server won't come back up.
+- **Guard the secret.** Tailscale describes `devices:core` as able to
+  "authorize or remove machines", and doesn't say that the client's tags limit
+  which ones. Assume that whoever has the secret can remove any device on the
+  tailnet. tspages itself only deletes the device ID its own node reported,
+  and never looks devices up by name.
+- **If the API call fails**, the site is still deleted, and the server's log
+  names the device left behind. Remove it by hand: admin console → Machines →
+  the device → Remove.
+- **Devices that expired earlier aren't cleaned up.** Sites deleted before
+  you upgraded have left theirs behind. Look for expired `tag:pages` machines
+  that no longer match a site in `tspages list`, and remove them the same way.
 
 ## Deploy
 
@@ -642,6 +676,7 @@ internal/audit/     append-only audit log (audit.jsonl)
 internal/rules/     _headers and _redirects: parsing, matching
 internal/archive/   directory → .tar.gz (client side)
 internal/client/    control-plane HTTP client
+internal/tsapi/     Tailscale API client: deletes a removed site's device
 internal/branchsync/ deploy from a GitHub branch: sites.yaml, polling, tarball rewrite
 action.yml          GitHub Action (composite) → scripts/action.sh
 scripts/            install.sh, Homebrew formula, release and CI helpers

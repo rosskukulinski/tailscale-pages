@@ -30,6 +30,7 @@ import (
 	"github.com/rosskukulinski/tspages/internal/client"
 	"github.com/rosskukulinski/tspages/internal/server"
 	"github.com/rosskukulinski/tspages/internal/store"
+	"github.com/rosskukulinski/tspages/internal/tsapi"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -184,6 +185,10 @@ func serveCmd(ctx context.Context, args []string) error {
 	if *requireView {
 		log.Printf("sites require a view grant of %s", *capability)
 	}
+	api, err := deviceAPI(ctx, tsapi.DefaultBaseURL)
+	if err != nil {
+		return err
+	}
 	srv := server.New(server.Config{
 		Store:            st,
 		StateDir:         filepath.Join(*dataDir, "tsnet"),
@@ -197,8 +202,37 @@ func serveCmd(ctx context.Context, args []string) error {
 		RequireViewGrant: *requireView,
 		BranchSync:       branchSync,
 		ManagedBy:        func(site string) string { return managed[site] },
+		DeleteDevice:     api.DeleteDevice,
 	})
 	return srv.Run(ctx)
+}
+
+// deviceAPI returns the API client that removes deleted sites' devices from
+// the tailnet, from the credential in the environment. The credential is
+// required, and one the API rejects is an error. If the API can't be asked
+// right now, deviceAPI only logs that, so an outage there doesn't keep the
+// sites down.
+func deviceAPI(ctx context.Context, baseURL string) (*tsapi.Client, error) {
+	const idVar, secretVar = "TSPAGES_OAUTH_CLIENT_ID", "TSPAGES_OAUTH_CLIENT_SECRET"
+	const help = "tspages needs a Tailscale OAuth client with the devices:core write scope, to remove a deleted site's device from the tailnet; create one in the admin console (Settings > Trust credentials) and set " + idVar + " and " + secretVar
+	id, secret := os.Getenv(idVar), os.Getenv(secretVar)
+	var missing []string
+	if id == "" {
+		missing = append(missing, idVar)
+	}
+	if secret == "" {
+		missing = append(missing, secretVar)
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("%s not set: %s", strings.Join(missing, " and "), help)
+	}
+	api := tsapi.New(baseURL, id, secret)
+	if err := api.Check(ctx); tsapi.Rejected(err) {
+		return nil, fmt.Errorf("the Tailscale API rejected the OAuth client: %w: %s", err, help)
+	} else if err != nil {
+		log.Printf("couldn't check the Tailscale OAuth client, starting anyway: %v", err)
+	}
+	return api, nil
 }
 
 func clientFlags(name string) (*flag.FlagSet, *string) {
