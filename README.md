@@ -277,7 +277,8 @@ Two limits protect the whole server, whoever deploys (branch sync included):
   raise the limit.
 - **At most 4 deploys run at once.** Further ones wait for their turn before
   the server reads the upload (or, for branch sync, downloads it). The CLI
-  gives up after 10 minutes, waiting included.
+  gives up after 10 minutes, waiting included. The GitHub Action has no
+  limit of its own: it waits until the step's or job's `timeout-minutes`.
 
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.

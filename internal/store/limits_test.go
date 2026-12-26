@@ -34,6 +34,11 @@ func TestMaxSites(t *testing.T) {
 	if _, err := st.Deploy("broken", strings.NewReader("not gzip"), nil); err == nil {
 		t.Fatal("deployed a broken upload")
 	}
+	// Nor is a hand-made directory that Sites doesn't list.
+	stray := filepath.Join(st.Root, "sites", "Not_A_Site")
+	if err := errors.Join(os.MkdirAll(stray, 0o755), os.Symlink("deployments/x", filepath.Join(stray, "current"))); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"a", "b"} {
 		if err := admitErr(t, st, name); err != nil {
 			t.Fatal(err)

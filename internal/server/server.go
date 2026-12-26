@@ -633,8 +633,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	meta.DeployedBy = who
 	id, err := s.storeDeploy(w, r, name, meta)
 	if errors.Is(err, store.ErrSiteLimit) {
-		log.Printf("refused action=deploy site=%s by=%s: %v", name, who, err)
-		writeError(w, http.StatusConflict, err)
+		writeError(w, http.StatusConflict, denied(r, audit.ActionDeploy, name, who, err))
 		return
 	} else if err != nil {
 		writeError(w, http.StatusBadRequest, err)

@@ -213,6 +213,9 @@ func (s *Store) checkSiteLimit(name string) error {
 	}
 	n := 0
 	for _, e := range entries {
+		if !e.IsDir() || !ValidName(e.Name()) {
+			continue
+		}
 		// A failed first deploy leaves a directory without a current link.
 		if _, err := os.Lstat(filepath.Join(s.siteDir(e.Name()), currentLink)); err == nil {
 			n++

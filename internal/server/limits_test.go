@@ -39,7 +39,7 @@ func TestDeploySiteLimit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "409") || !strings.Contains(err.Error(), "-max-sites") {
 		t.Fatalf("Deploy of a second site = %v, want 409 naming -max-sites", err)
 	}
-	if !strings.Contains(logs.String(), "refused action=deploy site=blog by=dev@example.com") {
+	if !strings.Contains(logs.String(), "denied action=deploy site=blog by=dev@example.com: ") {
 		t.Errorf("refusal not logged: %s", logs)
 	}
 	if _, err := client.Deploy(t.Context(), ts.URL, "docs", dir, client.Source{}); err != nil {
