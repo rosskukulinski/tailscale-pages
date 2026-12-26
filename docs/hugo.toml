@@ -1,0 +1,21 @@
+# The docs site. content/ is the documentation itself and is written to read
+# well on GitHub too: links between pages are plain relative .md links, which
+# layouts/_markup/render-link.html turns into site URLs (and fails the build
+# if the target page doesn't exist). Build with `make docs`.
+baseURL = "/"
+title = "tspages"
+locale = "en"
+disableKinds = ["taxonomy", "term", "rss", "sitemap", "robotsTXT"]
+enableRobotsTXT = false
+
+[params]
+  repo = "https://github.com/rosskukulinski/tspages"
+
+[markup]
+  [markup.highlight]
+    noClasses = false
+  [markup.goldmark.parser]
+    autoHeadingIDType = "github"
+  [markup.tableOfContents]
+    startLevel = 2
+    endLevel = 2

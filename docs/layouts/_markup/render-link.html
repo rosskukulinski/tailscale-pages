@@ -1,0 +1,16 @@
+{{- /* Relative links to other content files ("deploy.md", "setup.md#frag")
+       become site URLs, so the same markdown works on GitHub and on the
+       site. A link to a page that doesn't exist fails the build. */ -}}
+{{- $u := urls.Parse .Destination -}}
+{{- $href := .Destination -}}
+{{- if and (not $u.IsAbs) (strings.HasSuffix $u.Path ".md") -}}
+  {{- $p := cond (eq $u.Path "_index.md") site.Home (site.GetPage (printf "/%s" $u.Path)) -}}
+  {{- with $p -}}
+    {{- $href = .RelPermalink -}}
+    {{- with $u.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}
+  {{- else -}}
+    {{- errorf "%s: link to missing page %q" .Page.File.Path .Destination -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $href | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}{{ if $u.IsAbs }} rel="noopener"{{ end }}>{{ .Text }}</a>
+{{- /* no trailing newline */ -}}

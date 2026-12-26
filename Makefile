@@ -1,9 +1,15 @@
-.PHONY: build test lint vet staticcheck vulncheck shellcheck check-secrets lint-tools hooks release-check dist labels run docker clean
+.PHONY: build test lint vet staticcheck vulncheck shellcheck check-secrets lint-tools hooks release-check dist labels run docker docs docs-serve docs-deploy clean
 
 # CI runs `make lint test`, the same two targets you run locally.
 
 GO ?= go
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Hugo builds the docs site. Pinned and run with `go run`, so there's nothing
+# to install; `make docs HUGO=hugo` uses a local one instead.
+HUGO_VERSION ?= 0.173.1
+HUGO ?= $(GO) run github.com/gohugoio/hugo@v$(HUGO_VERSION)
+# Site the docs deploy to. tspages serves its own docs.
+DOCS_SITE ?= tspages
 
 build:
 	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/tspages ./cmd/tspages
@@ -59,8 +65,20 @@ labels:
 run: build
 	./bin/tspages serve -data ./data
 
+## docs: build the docs site (docs/content) into docs/public; fails on a broken page link.
+docs:
+	$(HUGO) --source docs --gc --minify --panicOnWarning
+
+## docs-serve: live preview of the docs at http://localhost:1313.
+docs-serve:
+	$(HUGO) server --source docs
+
+## docs-deploy: build the docs and deploy them with this checkout's CLI. Needs TSPAGES_SERVER.
+docs-deploy: docs
+	$(GO) run ./cmd/tspages deploy -site $(DOCS_SITE) docs/public
+
 docker:
 	docker build -t tspages:latest .
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist docs/public docs/resources

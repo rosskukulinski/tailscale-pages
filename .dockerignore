@@ -7,3 +7,5 @@
 data
 bin
 dist
+docs/public
+docs/resources
