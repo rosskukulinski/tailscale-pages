@@ -56,6 +56,10 @@ type Config struct {
 	// (e.g. "repo o/r, branch gh-pages"), or returns "" for other sites.
 	// API deploys and deletes of a managed site are refused with 409.
 	ManagedBy func(site string) string
+
+	// DeleteDevice removes the device with the given node ID from the
+	// tailnet, when its site is deleted. Run requires it.
+	DeleteDevice func(ctx context.Context, nodeID string) error
 }
 
 // Server is the tspages daemon.
@@ -115,6 +119,7 @@ const maxConcurrentStarts = 8
 type node struct {
 	hostname string
 	fqdn     string
+	deviceID string // the node's ID in the Tailscale API
 	ts       *tsnet.Server
 	handler  http.Handler // also served on Funnel while the site is public
 	servers  []*http.Server
@@ -143,6 +148,9 @@ func New(cfg Config) *Server {
 // Run brings up the control plane and every deployed site, then blocks until
 // ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	if s.cfg.DeleteDevice == nil {
+		return errors.New("server: Config.DeleteDevice is not set")
+	}
 	s.ctx = ctx
 	ctrl, err := s.startNode(ctx, s.cfg.ControlHost, func(*tsnet.Server) (http.Handler, error) {
 		return s.controlHandler(), nil
@@ -228,10 +236,18 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 		Logf:     logf,
 		UserLogf: func(format string, args ...any) { log.Printf("["+hostname+"] "+format, args...) },
 	}
-	if _, err := ts.Up(ctx); err != nil {
+	st, err := ts.Up(ctx)
+	if err != nil {
+		// It may have registered a device all the same.
+		recordDevice(ts.Dir, tsDeviceID(ts))
 		ts.Close()
 		return nil, fmt.Errorf("bringing up %s: %w", hostname, err)
 	}
+	var deviceID string
+	if st.Self != nil {
+		deviceID = string(st.Self.ID)
+	}
+	recordDevice(ts.Dir, deviceID)
 	doms := ts.CertDomains()
 	if len(doms) == 0 {
 		ts.Close()
@@ -242,7 +258,7 @@ func (s *Server) startTSNode(ctx context.Context, hostname string, mkHandler fun
 		ts.Close()
 		return nil, err
 	}
-	n := &node{hostname: hostname, fqdn: doms[0], ts: ts, handler: h}
+	n := &node{hostname: hostname, fqdn: doms[0], deviceID: deviceID, ts: ts, handler: h}
 
 	tlsLn, err := ts.ListenTLS("tcp", ":443")
 	if err != nil {
@@ -431,13 +447,14 @@ func (s *Server) siteDeployed(name, deployment string, meta *store.Meta) {
 	}
 }
 
-// removeSite logs the site's node out of the tailnet (which removes the
-// device) and deletes its state.
+// removeSite logs the site's node out, deletes its device from the tailnet
+// and deletes its state.
 // If the node is still starting, removeSite cancels the startup and waits
-// for it, so a deleted site never ends up with a running node.
+// for it, so a deleted site never ends up with a running node. If the node
+// isn't running, the device is the one recorded in its state.
 func (s *Server) removeSite(name string) {
 	s.mu.Lock()
-	n, ok := s.sites[name]
+	n := s.sites[name]
 	delete(s.sites, name)
 	p := s.starting[name]
 	if p != nil {
@@ -447,26 +464,38 @@ func (s *Server) removeSite(name string) {
 	s.mu.Unlock()
 	if p != nil {
 		<-p.done
-		n, ok = p.orphan, p.orphan != nil
-		if !ok {
-			// The start was cancelled before the node came up, so no
-			// device was registered, but tsnet may have written state.
-			_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, s.cfg.SitePrefix+name))
-		}
+		n = p.orphan // nil if the node didn't come up
 	}
-	if !ok {
+	hostname := s.cfg.SitePrefix + name
+	dir := filepath.Join(s.cfg.StateDir, hostname)
+	if n == nil {
+		// The name may be anything a caller asked to delete, so make sure
+		// dir is a site's state and not, say, the control plane's.
+		if !s.validSiteName(name) {
+			return
+		}
+		if _, err := os.Stat(dir); err != nil {
+			return // never had a node
+		}
+		s.deleteDevice(name, hostname, recordedDevice(dir))
+		_ = os.RemoveAll(dir)
 		return
 	}
 	n.logout(name)
+	s.deleteDevice(name, hostname, n.deviceID)
 	n.close()
-	_ = os.RemoveAll(filepath.Join(s.cfg.StateDir, n.hostname))
+	_ = os.RemoveAll(dir)
 }
 
-// logout removes the node's device from the tailnet. Nodes from a test
-// starter have no tsnet server.
+// logout expires the node's key, after making sure n.deviceID is current:
+// once logged out, the node no longer knows it. Nodes from a test starter
+// have no tsnet server.
 func (n *node) logout(site string) {
 	if n.ts == nil {
 		return
+	}
+	if id := tsDeviceID(n.ts); id != "" {
+		n.deviceID = id
 	}
 	lc, err := n.ts.LocalClient()
 	if err != nil {

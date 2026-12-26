@@ -32,6 +32,7 @@ type fakeStarter struct {
 	inflight int
 	peak     int
 	closed   map[string]chan struct{} // closed when the node is shut down
+	devices  map[string]string        // hostname -> device ID of its node
 }
 
 func newFakeStarter(blocked ...string) *fakeStarter {
@@ -84,7 +85,7 @@ func (f *fakeStarter) start(ctx context.Context, hostname string, mkHandler func
 	f.mu.Lock()
 	f.closed[hostname] = done
 	f.mu.Unlock()
-	return &node{hostname: hostname, fqdn: hostname + ".example.ts.net", handler: h, servers: []*http.Server{hs}}, nil
+	return &node{hostname: hostname, fqdn: hostname + ".example.ts.net", deviceID: f.devices[hostname], handler: h, servers: []*http.Server{hs}}, nil
 }
 
 func (f *fakeStarter) release(hostname string) { close(f.gates[hostname]) }
@@ -163,7 +164,8 @@ func newTestServer(t *testing.T, f *fakeStarter, sites ...string) *Server {
 	t.Helper()
 	st := &store.Store{Root: t.TempDir()}
 	deploySites(t, st, sites...)
-	s := New(Config{Store: st, StateDir: t.TempDir(), ControlHost: "pages", SitePrefix: "p-"})
+	s := New(Config{Store: st, StateDir: t.TempDir(), ControlHost: "pages", SitePrefix: "p-",
+		DeleteDevice: func(context.Context, string) error { return nil }})
 	s.startNode = f.start
 	s.ctx = t.Context()
 	return s
