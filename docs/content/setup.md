@@ -40,11 +40,13 @@ weight: 20
 3. Create an auth key that is **tagged `tag:pages`, reusable, pre-approved,
    and not ephemeral**. Each new site registers a new node with it.
 
-4. Create an **OAuth client** (admin console → Settings → Trust credentials)
-   with the **`devices:core` write scope**, and pick `tag:pages` when it asks
-   for tags. `tspages serve` uses it to remove a site's device from the
-   tailnet when the site is deleted, and won't start without it
-   ([why, and what it can do](install.md#deleted-sites-and-their-devices)).
+4. Optional: an **OAuth client** (admin console → Settings → Trust
+   credentials) with the **`devices:core` write scope**, which asks for a tag
+   (pick `tag:pages`). With it, `tspages serve` removes a deleted site's
+   device from the tailnet itself. That scope can remove *any* machine on the
+   tailnet, whatever the tag, so you may prefer to leave it out and run
+   `tspages prune-devices` with your own credential instead
+   ([Deleted sites and their devices](install.md#deleted-sites-and-their-devices)).
 
 Before the grant exists, you can bootstrap with
 `TSPAGES_ALLOW_USERS=you@example.com`. Use `curl https://pages.<tailnet>.ts.net/api/whoami`

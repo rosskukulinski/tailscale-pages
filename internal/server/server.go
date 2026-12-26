@@ -57,8 +57,9 @@ type Config struct {
 	// API deploys and deletes of a managed site are refused with 409.
 	ManagedBy func(site string) string
 
-	// DeleteDevice removes the device with the given node ID from the
-	// tailnet, when its site is deleted. Run requires it.
+	// DeleteDevice, if set, removes the device with the given node ID from
+	// the tailnet when its site is deleted. Without it, or when it fails,
+	// the device is recorded as left behind, for `tspages prune-devices`.
 	DeleteDevice func(ctx context.Context, nodeID string) error
 }
 
@@ -85,6 +86,9 @@ type Server struct {
 	whoIs        whoIsFunc
 	listenFunnel func(*node) (net.Listener, error)
 	closeFunnel  func(*node, net.Listener) error
+
+	// leftMu serializes reads and writes of the left-behind devices file.
+	leftMu sync.Mutex
 
 	// Read deadlines the control plane sets on each request (bodyTimeout)
 	// and on an authorized deploy upload (deployTimeout). Fields so tests
@@ -148,9 +152,6 @@ func New(cfg Config) *Server {
 // Run brings up the control plane and every deployed site, then blocks until
 // ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
-	if s.cfg.DeleteDevice == nil {
-		return errors.New("server: Config.DeleteDevice is not set")
-	}
 	s.ctx = ctx
 	ctrl, err := s.startNode(ctx, s.cfg.ControlHost, func(*tsnet.Server) (http.Handler, error) {
 		return s.controlHandler(), nil
@@ -523,6 +524,8 @@ func (s *Server) controlHandler() http.Handler {
 	mux.HandleFunc("DELETE /api/sites/{name}", s.handleDelete)
 	mux.HandleFunc("POST /api/sites/{name}/publish", s.handlePublish)
 	mux.HandleFunc("POST /api/sites/{name}/unpublish", s.handleUnpublish)
+	mux.HandleFunc("GET /api/left-behind-devices", s.handleLeftBehind)
+	mux.HandleFunc("DELETE /api/left-behind-devices/{id}", s.handleForgetLeftBehind)
 	// The whole mux, so routes added later are covered too. Callers are
 	// identified by source address, so without this any page a deployer
 	// opens could deploy as them. It rejects state-changing requests whose
@@ -873,15 +876,21 @@ func (s *Server) authorize(r *http.Request, action, site string) (string, error)
 		return "", denied(r, action, site, "", err)
 	}
 	who := id.name()
-	for _, rule := range id.Rules {
-		if matchAny(rule.Deploy, site) {
-			return who, nil
-		}
-	}
-	if id.Login != "" && slices.Contains(s.cfg.AllowUsers, id.Login) {
+	if s.mayDeploy(id, site) {
 		return who, nil
 	}
 	return "", denied(r, action, site, who, fmt.Errorf("%s is not allowed to deploy %q (grant %s or use -allow-users)", who, site, s.cfg.Capability))
+}
+
+// mayDeploy reports whether id may deploy, roll back or delete site: a
+// grant's "deploy" list matches it, or id is in -allow-users.
+func (s *Server) mayDeploy(id *identity, site string) bool {
+	for _, rule := range id.Rules {
+		if matchAny(rule.Deploy, site) {
+			return true
+		}
+	}
+	return id.Login != "" && slices.Contains(s.cfg.AllowUsers, id.Login)
 }
 
 // authorizePublic returns a printable identity if the caller may publish or

@@ -8,11 +8,13 @@
 //	tspages rollback [flags] <site> [id]   make a retained deployment live
 //	tspages publish [flags] <site>         make a site public on Funnel
 //	tspages unpublish [flags] <site>       make a site tailnet-only again
+//	tspages prune-devices [flags]          remove deleted sites' devices
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -63,6 +65,8 @@ func main() {
 		err = publishCmd(ctx, "publish", args)
 	case "unpublish":
 		err = publishCmd(ctx, "unpublish", args)
+	case "prune-devices":
+		err = pruneDevicesCmd(ctx, args, tsapi.DefaultBaseURL)
 	case "version", "-v", "--version":
 		fmt.Println("tspages", version)
 	case "-h", "--help", "help":
@@ -92,6 +96,8 @@ Usage:
                                   (default: the one before the current)
   tspages publish <site>          make <site> public on the internet (Funnel)
   tspages unpublish <site>        make <site> tailnet-only again
+  tspages prune-devices [-yes]    remove deleted sites' devices from the
+                                  tailnet, with your own Tailscale credential
   tspages version                 print the version
 
 Run "tspages <command> -h" for flags.
@@ -189,6 +195,10 @@ func serveCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var deleteDevice func(context.Context, string) error
+	if api != nil {
+		deleteDevice = api.DeleteDevice
+	}
 	srv := server.New(server.Config{
 		Store:            st,
 		StateDir:         filepath.Join(*dataDir, "tsnet"),
@@ -202,29 +212,29 @@ func serveCmd(ctx context.Context, args []string) error {
 		RequireViewGrant: *requireView,
 		BranchSync:       branchSync,
 		ManagedBy:        func(site string) string { return managed[site] },
-		DeleteDevice:     api.DeleteDevice,
+		DeleteDevice:     deleteDevice,
 	})
 	return srv.Run(ctx)
 }
 
 // deviceAPI returns the API client that removes deleted sites' devices from
-// the tailnet, from the credential in the environment. The credential is
-// required, and one the API rejects is an error. If the API can't be asked
-// right now, deviceAPI only logs that, so an outage there doesn't keep the
-// sites down.
+// the tailnet, from the OAuth client in the environment, or nil if none is
+// set: the server then records those devices for `tspages prune-devices`.
+// Setting only half of the client, or one the API rejects, is an error. If
+// the API can't be asked right now, deviceAPI only logs that, so an outage
+// there doesn't keep the sites down.
 func deviceAPI(ctx context.Context, baseURL string) (*tsapi.Client, error) {
 	const idVar, secretVar = "TSPAGES_OAUTH_CLIENT_ID", "TSPAGES_OAUTH_CLIENT_SECRET"
-	const help = "tspages needs a Tailscale OAuth client with the devices:core write scope, to remove a deleted site's device from the tailnet; create one in the admin console (Settings > Trust credentials) and set " + idVar + " and " + secretVar
+	const help = "set both to a Tailscale OAuth client with the devices:core write scope, or neither"
 	id, secret := os.Getenv(idVar), os.Getenv(secretVar)
-	var missing []string
-	if id == "" {
-		missing = append(missing, idVar)
-	}
-	if secret == "" {
-		missing = append(missing, secretVar)
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("%s not set: %s", strings.Join(missing, " and "), help)
+	switch {
+	case id == "" && secret == "":
+		log.Printf("no OAuth client (%s): a deleted site's device stays on the tailnet until you run `tspages prune-devices`", idVar)
+		return nil, nil
+	case id == "":
+		return nil, fmt.Errorf("%s is set but %s is not: %s", secretVar, idVar, help)
+	case secret == "":
+		return nil, fmt.Errorf("%s is set but %s is not: %s", idVar, secretVar, help)
 	}
 	api := tsapi.New(baseURL, id, secret)
 	if err := api.Check(ctx); tsapi.Rejected(err) {
@@ -233,6 +243,83 @@ func deviceAPI(ctx context.Context, baseURL string) (*tsapi.Client, error) {
 		log.Printf("couldn't check the Tailscale OAuth client, starting anyway: %v", err)
 	}
 	return api, nil
+}
+
+// pruneAPI returns an API client for the person running prune-devices,
+// from the variables the Tailscale Terraform provider also reads.
+func pruneAPI(baseURL string) (*tsapi.Client, error) {
+	key := os.Getenv("TAILSCALE_API_KEY")
+	id, secret := os.Getenv("TAILSCALE_OAUTH_CLIENT_ID"), os.Getenv("TAILSCALE_OAUTH_CLIENT_SECRET")
+	switch {
+	case key != "":
+		return tsapi.NewWithAPIKey(baseURL, key), nil
+	case id != "" && secret != "":
+		return tsapi.New(baseURL, id, secret), nil
+	}
+	return nil, errors.New("set TAILSCALE_API_KEY (an API access token, tskey-api-...) or TAILSCALE_OAUTH_CLIENT_ID and TAILSCALE_OAUTH_CLIENT_SECRET (scope devices:core) to remove devices")
+}
+
+// pruneDevicesCmd removes the devices the server recorded as left behind
+// by deleted sites, and nothing else: it never looks devices up by name or
+// tag. Without -yes it only lists them.
+func pruneDevicesCmd(ctx context.Context, args []string, apiBase string) error {
+	fs, srv := clientFlags("prune-devices")
+	yes := fs.Bool("yes", false, "remove the devices; without it, only list them")
+	forgetMissing := fs.Bool("forget-missing", false, "with -yes, also forget devices the API doesn't know (removed by hand); check your credential is for this tailnet first")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: tspages prune-devices [-yes]")
+	}
+	devs, err := client.LeftBehind(ctx, *srv)
+	if err != nil {
+		return err
+	}
+	if len(devs) == 0 {
+		fmt.Println("no devices left behind by deleted sites")
+		return nil
+	}
+	var api *tsapi.Client
+	if *yes {
+		if api, err = pruneAPI(apiBase); err != nil {
+			return err
+		}
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "SITE\tDEVICE\tHOSTNAME\tDELETED\tRESULT")
+	failed := 0
+	for _, d := range devs {
+		result := "left behind: " + d.Reason
+		if api != nil {
+			err := api.DeleteDevice(ctx, d.ID)
+			switch {
+			case err == nil || errors.Is(err, tsapi.ErrNotFound) && *forgetMissing:
+				result = "removed"
+				if err != nil {
+					result = "not found, forgotten"
+				}
+				if err := client.ForgetLeftBehind(ctx, *srv, d.ID); err != nil {
+					result += "; the server didn't forget it: " + err.Error()
+					failed++
+				}
+			case errors.Is(err, tsapi.ErrNotFound):
+				// Also what another tailnet's credential gets, so keep it.
+				result = "not found: already removed, or your credential is for another tailnet (-forget-missing drops it)"
+				failed++
+			default:
+				result = "failed: " + err.Error()
+				failed++
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", d.Site, d.ID, d.Hostname, d.DeletedAt, result)
+	}
+	tw.Flush()
+	switch {
+	case api == nil:
+		fmt.Printf("\n%d device(s). Run with -yes to remove them.\n", len(devs))
+	case failed > 0:
+		return fmt.Errorf("%d of %d device(s) not pruned", failed, len(devs))
+	}
+	return nil
 }
 
 func clientFlags(name string) (*flag.FlagSet, *string) {

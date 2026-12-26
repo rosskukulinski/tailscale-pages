@@ -167,6 +167,36 @@ func Rollback(ctx context.Context, server, site, id string) (*DeployResult, erro
 	return &out, nil
 }
 
+// LeftBehindDevice is a deleted site's device that the server couldn't
+// remove from the tailnet.
+type LeftBehindDevice struct {
+	ID        string `json:"id"`
+	Site      string `json:"site"`
+	Hostname  string `json:"hostname"`
+	DeletedAt string `json:"deleted_at"`
+	Reason    string `json:"reason"`
+}
+
+// LeftBehind lists the left-behind devices of the sites the caller may
+// deploy.
+func LeftBehind(ctx context.Context, server string) ([]LeftBehindDevice, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(server, "api/left-behind-devices"), nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []LeftBehindDevice
+	return out, do(req, &out)
+}
+
+// ForgetLeftBehind tells the server a left-behind device has been removed.
+func ForgetLeftBehind(ctx context.Context, server, id string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint(server, "api/left-behind-devices", id), nil)
+	if err != nil {
+		return err
+	}
+	return do(req, nil)
+}
+
 func endpoint(server string, parts ...string) string {
 	for i, p := range parts {
 		if i > 0 {

@@ -21,8 +21,7 @@ tailnet identity (no tokens), and a GitHub Action gives every PR a preview.
 ## Quick start
 
 1. Enable MagicDNS and HTTPS certificates, add `tag:pages` and a deploy grant
-   to your tailnet policy, and create a `tag:pages` auth key and an OAuth
-   client with the `devices:core` write scope
+   to your tailnet policy, and create a `tag:pages` auth key
    ([Tailnet setup](docs/content/setup.md)).
 2. Install and start the server
    ([Install and run](docs/content/install.md)):
@@ -30,7 +29,6 @@ tailnet identity (no tokens), and a GitHub Action gives every PR a preview.
    ```sh
    brew install rosskukulinski/tap/tspages
    export TS_AUTHKEY=tskey-auth-...
-   export TSPAGES_OAUTH_CLIENT_ID=... TSPAGES_OAUTH_CLIENT_SECRET=tskey-client-...
    tspages serve -data ./data
    ```
 3. Deploy from any device on the tailnet:
@@ -49,7 +47,7 @@ docs: `make docs-deploy` publishes them to a tspages server.
 | Page | |
 |---|---|
 | [How it works](docs/content/_index.md#how-it-works) | nodes, atomic deploys, auth, Pages semantics, caching |
-| [Install and run](docs/content/install.md) | binaries, container, the data directory, deleted sites' devices |
+| [Install and run](docs/content/install.md) | binaries, container, the data directory, removing deleted sites' devices |
 | [Tailnet setup](docs/content/setup.md) | tags, grants, auth key, per-site viewer access |
 | [Deploy](docs/content/deploy.md) | the CLI: deploy, list, delete, rollback |
 | [Headers and redirects](docs/content/headers-and-redirects.md) | `_headers` and `_redirects` |
@@ -62,14 +60,14 @@ docs: `make docs-deploy` publishes them to a tspages server.
 
 ```
 docs/               Hugo site: content/ is the documentation, layouts/ the theme
-cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback, publish, unpublish
+cmd/tspages/        CLI: serve, deploy, list, delete, deployments, rollback, publish, unpublish, prune-devices
 internal/server/    tsnet nodes, control API, auth, static file serving
 internal/store/     on-disk deployments, safe tar extraction, atomic swap, pruning
 internal/audit/     append-only audit log (audit.jsonl)
 internal/rules/     _headers and _redirects: parsing, matching
 internal/archive/   directory → .tar.gz (client side)
 internal/client/    control-plane HTTP client
-internal/tsapi/     Tailscale API client: deletes a removed site's device
+internal/tsapi/     Tailscale API client: deletes a removed site's device (server, prune-devices)
 internal/branchsync/ deploy from a GitHub branch: sites.yaml, polling, tarball rewrite
 action.yml          GitHub Action (composite) → scripts/action.sh
 scripts/            install.sh, Homebrew formula, release and CI helpers

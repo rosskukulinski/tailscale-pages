@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
@@ -70,7 +71,7 @@ func TestDeleteRemovesDevice(t *testing.T) {
 		wantLog string
 	}{
 		{"ok", nil, `removed device nDOCS ("docs")`},
-		{"API failure", errors.New("boom"), `device nDOCS ("docs") is left behind on the tailnet, remove it in the admin console: boom`},
+		{"API failure", errors.New("boom"), `device nDOCS ("docs") is left behind on the tailnet, remove it with ` + "`tspages prune-devices`" + ` or in the admin console: boom`},
 		{"not found", tsapi.ErrNotFound, `has no device nDOCS ("docs")`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,11 +191,122 @@ func TestRecordDevice(t *testing.T) {
 	}
 }
 
-func TestRunRequiresDeleteDevice(t *testing.T) {
+// Without an OAuth client the server starts, and a deleted site's device
+// is recorded for prune-devices instead.
+func TestRunWithoutDeleteDevice(t *testing.T) {
 	f := newFakeStarter()
 	s := newTestServer(t, f)
 	s.cfg.DeleteDevice = nil
-	if err := s.Run(t.Context()); err == nil || f.callCount("pages") != 0 {
-		t.Fatalf("Run = %v after %d starts, want an error before any", err, f.callCount("pages"))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	waitFor(t, "the control plane to start", func() bool { return f.callCount("pages") == 1 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
+func (e *deleteEnv) leftBehind(login string, rule *capRule) []leftDevice {
+	e.t.Helper()
+	rec := e.do(http.MethodGet, "/api/left-behind-devices", login, rule)
+	if rec.Code != http.StatusOK {
+		e.t.Fatalf("GET left-behind-devices = %d %s", rec.Code, rec.Body)
+	}
+	var ds []leftDevice
+	if err := json.Unmarshal(rec.Body.Bytes(), &ds); err != nil || ds == nil {
+		e.t.Fatalf("body %q: %v", rec.Body, err)
+	}
+	return ds
+}
+
+func ids(ds []leftDevice) []string {
+	var out []string
+	for _, d := range ds {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
+// A device the server couldn't remove is recorded; one it removed, or that
+// the API says is already gone, is not.
+func TestDeleteRecordsLeftBehind(t *testing.T) {
+	all := &capRule{Deploy: []string{"*"}}
+	for _, tc := range []struct {
+		name     string
+		noClient bool
+		apiErr   error
+		want     []string
+		reason   string
+	}{
+		{"no OAuth client", true, nil, []string{"nDOCS"}, "the server has no OAuth client"},
+		{"API failure", false, errors.New("boom"), []string{"nDOCS"}, "boom"},
+		{"removed", false, nil, nil, ""},
+		{"already gone", false, tsapi.ErrNotFound, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDeleteEnv(t, "docs")
+			e.apiErr = tc.apiErr
+			if tc.noClient {
+				e.srv.cfg.DeleteDevice = nil
+			}
+			e.addNode("docs").deviceID = "nDOCS"
+			e.stateDir("docs", "nDOCS")
+			if code := e.delete("docs"); code != http.StatusNoContent {
+				t.Fatalf("delete = %d", code)
+			}
+			ds := e.leftBehind("alice@example.com", all)
+			if !slices.Equal(ids(ds), tc.want) {
+				t.Fatalf("left behind %v, want %v", ids(ds), tc.want)
+			}
+			if len(ds) == 1 && (ds[0].Site != "docs" || ds[0].Hostname != "docs" || ds[0].Reason != tc.reason || ds[0].DeletedAt.IsZero()) {
+				t.Errorf("entry = %+v", ds[0])
+			}
+			if tc.noClient && !strings.Contains(e.log.String(), "tspages prune-devices") {
+				t.Errorf("log doesn't point at prune-devices: %q", e.log.String())
+			}
+		})
+	}
+}
+
+// Callers see and forget only the devices of sites they may deploy.
+func TestLeftBehindAuth(t *testing.T) {
+	e := newDeleteEnv(t, "docs", "blog")
+	e.srv.cfg.DeleteDevice = nil
+	e.stateDir("docs", "nDOCS")
+	e.stateDir("blog", "nBLOG")
+	for _, site := range []string{"docs", "blog"} {
+		if code := e.delete(site); code != http.StatusNoContent {
+			t.Fatalf("delete %s = %d", site, code)
+		}
+	}
+	docsOnly := &capRule{Deploy: []string{"docs"}}
+	if got := ids(e.leftBehind("bob@example.com", docsOnly)); !slices.Equal(got, []string{"nDOCS"}) {
+		t.Errorf("bob sees %v, want nDOCS", got)
+	}
+	if got := ids(e.leftBehind("eve@example.com", nil)); len(got) != 0 {
+		t.Errorf("caller without a grant sees %v", got)
+	}
+	if got := ids(e.leftBehind("boot@example.com", nil)); len(got) != 2 {
+		t.Errorf("-allow-users caller sees %v, want both", got)
+	}
+
+	forget := func(id, login string, rule *capRule) int {
+		return e.do(http.MethodDelete, "/api/left-behind-devices/"+id, login, rule).Code
+	}
+	if code := forget("nBLOG", "bob@example.com", docsOnly); code != http.StatusForbidden {
+		t.Errorf("bob forgetting blog's device = %d, want 403", code)
+	}
+	if code := forget("nNOPE", "bob@example.com", docsOnly); code != http.StatusNotFound {
+		t.Errorf("forgetting an unknown device = %d, want 404", code)
+	}
+	if code := forget("nDOCS", "bob@example.com", docsOnly); code != http.StatusNoContent {
+		t.Errorf("bob forgetting docs's device = %d, want 204", code)
+	}
+	if got := ids(e.leftBehind("alice@example.com", &capRule{Deploy: []string{"*"}})); !slices.Equal(got, []string{"nBLOG"}) {
+		t.Errorf("left behind %v, want nBLOG", got)
+	}
+	if len(e.deleted) != 0 {
+		t.Errorf("the server called the API: %v", e.deleted)
 	}
 }

@@ -17,6 +17,7 @@ tspages rollback docs                        # make the deployment before the li
 tspages rollback docs 20250102-150405.000-abc123   # or a specific retained deployment
 tspages publish docs                         # serve docs on the public internet too (Funnel)
 tspages unpublish docs                       # back to tailnet-only
+tspages prune-devices                        # deleted sites' devices still on the tailnet (-yes removes them)
 ```
 
 The server keeps the last `-keep` deployments of each site (default 3).
