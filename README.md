@@ -685,20 +685,9 @@ examples/           sample site + workflow
 
 ## Roadmap
 
-Tracked as [issues](https://github.com/rosskukulinski/tspages/issues).
+Planned work is tracked as [issues](https://github.com/rosskukulinski/tspages/issues).
 `agent-ready` issues are scoped and decided; `needs-decision` issues are
 waiting on a design call (see [AGENTS.md](AGENTS.md)).
-
-- [x] GitHub Action with PR previews
-- [x] `tspages rollback` ([#1](https://github.com/rosskukulinski/tspages/issues/1))
-- [x] Per-site viewer access control ([#2](https://github.com/rosskukulinski/tspages/issues/2))
-- [ ] Mark GitHub deployments inactive when a preview is deleted ([#3](https://github.com/rosskukulinski/tspages/issues/3))
-- [x] Deploy straight from a branch, no Actions needed ([#4](https://github.com/rosskukulinski/tspages/issues/4))
-- [x] Optional Funnel per site for public sharing ([#5](https://github.com/rosskukulinski/tspages/issues/5))
-- [x] Custom headers and redirects: `_headers`, `_redirects` ([#6](https://github.com/rosskukulinski/tspages/issues/6))
-- [x] Compression and cache headers ([#7](https://github.com/rosskukulinski/tspages/issues/7))
-- [ ] Deploy history and audit log in the index UI ([#8](https://github.com/rosskukulinski/tspages/issues/8))
-- [ ] Concurrent node startup ([#9](https://github.com/rosskukulinski/tspages/issues/9))
 
 ## License
 
