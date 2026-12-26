@@ -7,6 +7,8 @@
 #   test    `make test`: go test -race -count=1 ./...
 #   docker  builds the image for both platforms (no push), so a Dockerfile
 #           break shows up on the PR, not on the tag.
+#   docs    `make docs`: builds the Hugo docs site; a link to a missing page
+#           fails it.
 #   ci-ok   needs all of them. Make it the one required check in branch
 #           protection, so adding or renaming a job never needs a settings
 #           change (add it to ci-ok's needs, though).
@@ -67,9 +69,20 @@ jobs:
           push: false
           build-args: VERSION=ci
 
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: make docs
+
   ci-ok:
     if: always()
-    needs: [lint, test, docker]
+    needs: [lint, test, docker, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

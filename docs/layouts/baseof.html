@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="{{ site.Language.Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}{{ site.Title }}: GitHub Pages for your tailnet{{ else }}{{ .Title }} · {{ site.Title }}{{ end }}</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  {{ with resources.Get "style.css" | minify | fingerprint }}<link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">{{ end }}
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="{{ site.Home.RelPermalink }}">tspages</a>
+    <a class="gh" href="{{ site.Params.repo }}">GitHub</a>
+  </header>
+  <div class="wrap">
+    <nav class="side" aria-label="Documentation">
+      <ul>
+        <li><a href="{{ site.Home.RelPermalink }}"{{ if .IsHome }} aria-current="page"{{ end }}>Overview</a></li>
+        {{- range site.RegularPages.ByWeight }}
+        <li><a href="{{ .RelPermalink }}"{{ if eq . $ }} aria-current="page"{{ end }}>{{ .Title }}</a>
+          {{- if and (eq . $) (gt (len .Fragments.Headings) 0) }}{{ .TableOfContents }}{{ end }}</li>
+        {{- end }}
+      </ul>
+    </nav>
+    <main>
+      {{ block "main" . }}{{ end }}
+      {{ with .File }}<p class="edit"><a href="{{ site.Params.repo }}/blob/main/docs/content/{{ .Path }}">Edit this page on GitHub</a></p>{{ end }}
+    </main>
+  </div>
+</body>
+</html>

@@ -47,7 +47,7 @@ jobs:
           # PR branches from deploying production, store the production client
           # as environment secrets on "tspages" (default branch only) and a
           # preview client as repository secrets, then uncomment `tags`.
-          # See "Securing CI deploys" in the README.
+          # See "Securing CI deploys" in docs/content/github-action.md.
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           # tags: ${{ github.event_name == 'pull_request' && 'tag:ci-preview' || 'tag:ci' }}

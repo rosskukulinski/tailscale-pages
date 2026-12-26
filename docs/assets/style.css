@@ -1,0 +1,234 @@
+/* tspages docs. No framework; system fonts; follows the OS light/dark setting. */
+:root {
+  --fg: #1f2328; --muted: #59636e; --bg: #fff; --soft: #f6f8fa;
+  --line: #d1d9e0; --link: #0969da; --accent: #4b3fd6;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e6edf3; --muted: #9198a1; --bg: #0d1117; --soft: #151b23;
+    --line: #3d444d; --link: #4493f8; --accent: #a79cff;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; color: var(--fg); background: var(--bg);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: .75rem 1.5rem; border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; background: var(--bg); z-index: 1;
+}
+.brand { font-weight: 700; font-size: 1.15rem; color: var(--fg); letter-spacing: -.01em; }
+.brand::before { content: "●"; color: var(--accent); margin-right: .4rem; }
+.gh { color: var(--muted); font-size: .9rem; }
+
+.wrap { display: flex; max-width: 72rem; margin: 0 auto; }
+.side {
+  flex: 0 0 15rem; padding: 1.5rem 1rem 1.5rem 1.5rem;
+  position: sticky; top: 3.25rem; align-self: flex-start;
+  max-height: calc(100vh - 3.25rem); overflow-y: auto; font-size: .92rem;
+}
+.side ul { list-style: none; margin: 0; padding: 0; }
+.side li { margin: .1rem 0; }
+.side a { display: block; padding: .2rem .5rem; border-radius: 6px; color: var(--fg); }
+.side a:hover { background: var(--soft); text-decoration: none; }
+.side a[aria-current] { background: var(--soft); font-weight: 600; }
+.side nav ul { margin: .15rem 0 .4rem .6rem; border-left: 1px solid var(--line); }
+.side nav a { color: var(--muted); font-size: .86rem; }
+
+main { flex: 1; min-width: 0; padding: 1.5rem 2rem 4rem; max-width: 50rem; }
+h1, h2, h3 { line-height: 1.25; margin: 2rem 0 .75rem; }
+h1 { font-size: 2rem; margin-top: .5rem; }
+h2 { font-size: 1.4rem; padding-bottom: .3rem; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.12rem; }
+.anchor { visibility: hidden; color: var(--muted); font-weight: 400; margin-left: .25rem; }
+h2:hover .anchor, h3:hover .anchor { visibility: visible; }
+:target { scroll-margin-top: 4rem; }
+
+code, pre { font: .88em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+:not(pre) > code { background: var(--soft); padding: .12em .35em; border-radius: 5px; }
+pre {
+  background: var(--soft); border: 1px solid var(--line); border-radius: 8px;
+  padding: .85rem 1rem; overflow-x: auto;
+}
+.highlight pre { background: var(--soft) !important; }
+
+table { border-collapse: collapse; display: block; overflow-x: auto; margin: 1rem 0; font-size: .94rem; }
+th, td { border: 1px solid var(--line); padding: .4rem .7rem; text-align: left; vertical-align: top; }
+th { background: var(--soft); }
+blockquote { margin: 1rem 0; padding: .1rem 1rem; border-left: 4px solid var(--line); color: var(--muted); }
+.edit { margin-top: 3rem; font-size: .88rem; }
+.edit a { color: var(--muted); }
+
+@media (max-width: 52rem) {
+  .wrap { display: block; }
+  .side { position: static; max-height: none; padding: 1rem 1.5rem 0; border-bottom: 1px solid var(--line); }
+  .side nav { display: none; }
+  main { padding: 1rem 1.25rem 3rem; }
+}
+
+/* Policy snippets are JSONC fragments, which the lexer flags as errors. */
+.chroma .err { color: inherit !important; background: none !important; }
+
+/* Syntax highlighting: hugo gen chromastyles --style=github / github-dark */
+@media not (prefers-color-scheme: dark) {
+.chroma { background-color:#f7f7f7;-webkit-text-size-adjust:none }
+.chroma .err { color:#f6f8fa;background-color:#82071e }
+.chroma .lnlinks { outline:none;text-decoration:none;color:inherit }
+.chroma .lntd { vertical-align:top;padding:0;margin:0;border:0 }
+.chroma .lntable { border-spacing:0;padding:0;margin:0;border:0 }
+.chroma .hl { display:flex;background-color:#dedede }
+.chroma .lnt { display:flex;white-space:pre;-webkit-user-select:none;user-select:none;margin-right:0.4em;padding:0 0.4em 0 0.4em;color:#7f7f7f }
+.chroma .ln { white-space:pre;-webkit-user-select:none;user-select:none;margin-right:0.4em;padding:0 0.4em 0 0.4em;color:#7f7f7f }
+.chroma .line { display:flex }
+.chroma .k { color:#cf222e }
+.chroma .kc { color:#cf222e }
+.chroma .kd { color:#cf222e }
+.chroma .kn { color:#cf222e }
+.chroma .kp { color:#cf222e }
+.chroma .kr { color:#cf222e }
+.chroma .kt { color:#cf222e }
+.chroma .na { color:#1f2328 }
+.chroma .nc { color:#1f2328 }
+.chroma .no { color:#0550ae }
+.chroma .nd { color:#0550ae }
+.chroma .ni { color:#6639ba }
+.chroma .nl { color:#900;font-weight:bold }
+.chroma .nn { color:#24292e }
+.chroma .nx { color:#1f2328 }
+.chroma .nt { color:#0550ae }
+.chroma .nb { color:#6639ba }
+.chroma .bp { color:#6a737d }
+.chroma .nv { color:#953800 }
+.chroma .vc { color:#953800 }
+.chroma .vg { color:#953800 }
+.chroma .vi { color:#953800 }
+.chroma .vm { color:#953800 }
+.chroma .nf { color:#6639ba }
+.chroma .fm { color:#6639ba }
+.chroma .s { color:#0a3069 }
+.chroma .sa { color:#0a3069 }
+.chroma .sb { color:#0a3069 }
+.chroma .sc { color:#0a3069 }
+.chroma .dl { color:#0a3069 }
+.chroma .sd { color:#0a3069 }
+.chroma .s2 { color:#0a3069 }
+.chroma .se { color:#0a3069 }
+.chroma .sh { color:#0a3069 }
+.chroma .si { color:#0a3069 }
+.chroma .sx { color:#0a3069 }
+.chroma .sr { color:#0a3069 }
+.chroma .s1 { color:#0a3069 }
+.chroma .ss { color:#032f62 }
+.chroma .m { color:#0550ae }
+.chroma .mb { color:#0550ae }
+.chroma .mf { color:#0550ae }
+.chroma .mh { color:#0550ae }
+.chroma .mi { color:#0550ae }
+.chroma .il { color:#0550ae }
+.chroma .mo { color:#0550ae }
+.chroma .o { color:#0550ae }
+.chroma .ow { color:#0550ae }
+.chroma .or { color:#0550ae }
+.chroma .p { color:#1f2328 }
+.chroma .c { color:#57606a }
+.chroma .ch { color:#57606a }
+.chroma .cm { color:#57606a }
+.chroma .c1 { color:#57606a }
+.chroma .cs { color:#57606a }
+.chroma .cp { color:#57606a }
+.chroma .cpf { color:#57606a }
+.chroma .gd { color:#82071e;background-color:#ffebe9 }
+.chroma .ge { color:#1f2328 }
+.chroma .gi { color:#116329;background-color:#dafbe1 }
+.chroma .go { color:#1f2328 }
+.chroma .gl { text-decoration:underline }
+.chroma .w { color:#fff }
+}
+@media (prefers-color-scheme: dark) {
+.chroma { color:#e6edf3;background-color:#0d1117;-webkit-text-size-adjust:none }
+.chroma .err { color:#f85149 }
+.chroma .lnlinks { outline:none;text-decoration:none;color:inherit }
+.chroma .lntd { vertical-align:top;padding:0;margin:0;border:0 }
+.chroma .lntable { border-spacing:0;padding:0;margin:0;border:0 }
+.chroma .hl { display:flex;background-color:#6e7681 }
+.chroma .lnt { display:flex;white-space:pre;-webkit-user-select:none;user-select:none;margin-right:0.4em;padding:0 0.4em 0 0.4em;color:#737679 }
+.chroma .ln { white-space:pre;-webkit-user-select:none;user-select:none;margin-right:0.4em;padding:0 0.4em 0 0.4em;color:#6e7681 }
+.chroma .line { display:flex }
+.chroma .k { color:#ff7b72 }
+.chroma .kc { color:#79c0ff }
+.chroma .kd { color:#ff7b72 }
+.chroma .kn { color:#ff7b72 }
+.chroma .kp { color:#79c0ff }
+.chroma .kr { color:#ff7b72 }
+.chroma .kt { color:#ff7b72 }
+.chroma .na { color:#f0883e }
+.chroma .nc { color:#f0883e;font-weight:bold }
+.chroma .no { color:#79c0ff;font-weight:bold }
+.chroma .nd { color:#d2a8ff;font-weight:bold }
+.chroma .ni { color:#ffa657 }
+.chroma .ne { color:#f0883e;font-weight:bold }
+.chroma .nl { color:#79c0ff;font-weight:bold }
+.chroma .nn { color:#ff7b72 }
+.chroma .nx { color:#e6edf3 }
+.chroma .py { color:#79c0ff }
+.chroma .nt { color:#7ee787 }
+.chroma .nv { color:#79c0ff }
+.chroma .vc { color:#79c0ff }
+.chroma .vg { color:#79c0ff }
+.chroma .vi { color:#79c0ff }
+.chroma .vm { color:#79c0ff }
+.chroma .nf { color:#d2a8ff;font-weight:bold }
+.chroma .fm { color:#d2a8ff;font-weight:bold }
+.chroma .l { color:#a5d6ff }
+.chroma .ld { color:#79c0ff }
+.chroma .s { color:#a5d6ff }
+.chroma .sa { color:#79c0ff }
+.chroma .sb { color:#a5d6ff }
+.chroma .sc { color:#a5d6ff }
+.chroma .dl { color:#79c0ff }
+.chroma .sd { color:#a5d6ff }
+.chroma .s2 { color:#a5d6ff }
+.chroma .se { color:#79c0ff }
+.chroma .sh { color:#79c0ff }
+.chroma .si { color:#a5d6ff }
+.chroma .sx { color:#a5d6ff }
+.chroma .sr { color:#79c0ff }
+.chroma .s1 { color:#a5d6ff }
+.chroma .ss { color:#a5d6ff }
+.chroma .m { color:#a5d6ff }
+.chroma .mb { color:#a5d6ff }
+.chroma .mf { color:#a5d6ff }
+.chroma .mh { color:#a5d6ff }
+.chroma .mi { color:#a5d6ff }
+.chroma .il { color:#a5d6ff }
+.chroma .mo { color:#a5d6ff }
+.chroma .o { color:#ff7b72;font-weight:bold }
+.chroma .ow { color:#ff7b72;font-weight:bold }
+.chroma .or { color:#ff7b72;font-weight:bold }
+.chroma .c { color:#8b949e;font-style:italic }
+.chroma .ch { color:#8b949e;font-style:italic }
+.chroma .cm { color:#8b949e;font-style:italic }
+.chroma .c1 { color:#8b949e;font-style:italic }
+.chroma .cs { color:#8b949e;font-weight:bold;font-style:italic }
+.chroma .cp { color:#8b949e;font-weight:bold;font-style:italic }
+.chroma .cpf { color:#8b949e;font-weight:bold;font-style:italic }
+.chroma .gd { color:#ffa198;background-color:#490202 }
+.chroma .ge { font-style:italic }
+.chroma .gr { color:#ffa198 }
+.chroma .gh { color:#79c0ff;font-weight:bold }
+.chroma .gi { color:#56d364;background-color:#0f5323 }
+.chroma .go { color:#8b949e }
+.chroma .gp { color:#8b949e }
+.chroma .gs { font-weight:bold }
+.chroma .gu { color:#79c0ff }
+.chroma .gt { color:#ff7b72 }
+.chroma .gl { text-decoration:underline }
+.chroma .w { color:#6e7681 }
+}
