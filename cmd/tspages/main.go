@@ -136,11 +136,15 @@ func serveCmd(ctx context.Context, args []string) error {
 	keep := fs.Int("keep", 3, "deployments to retain per site")
 	maxUpload := fs.Int64("max-upload-mb", 512, "max compressed upload size in MiB")
 	maxFiles := fs.Int("max-files", 100_000, "max files plus directories in one deployment")
+	maxSites := fs.Int("max-sites", 100, "max sites on this server; deploys that would create more are refused (0 = no limit)")
 	verbose := fs.Bool("verbose", false, "log tsnet internals")
 	sitesConfig := fs.String("sites-config", env("TSPAGES_SITES_CONFIG", ""), "sites.yaml mapping sites to GitHub branches to deploy from (optional)")
 	pollInterval := fs.Duration("poll-interval", 60*time.Second, "how often to check branches in -sites-config")
 	githubAPI := fs.String("github-api", env("TSPAGES_GITHUB_API", branchsync.DefaultAPI), "GitHub REST API base URL (for GitHub Enterprise Server)")
 	_ = fs.Parse(args)
+	if *maxSites < 0 {
+		return fmt.Errorf("-max-sites must be 0 (no limit) or more")
+	}
 
 	var users []string
 	for _, u := range strings.Split(*allowUsers, ",") {
@@ -149,7 +153,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		}
 	}
 
-	st := &store.Store{Root: *dataDir, Keep: *keep, MaxFiles: *maxFiles}
+	st := &store.Store{Root: *dataDir, Keep: *keep, MaxFiles: *maxFiles, MaxSites: *maxSites}
 	var branchSync func(context.Context, func(string, string, *store.Meta))
 	managed := map[string]string{} // site -> where sites.yaml deploys it from
 	if *sitesConfig != "" {

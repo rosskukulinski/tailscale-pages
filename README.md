@@ -300,6 +300,20 @@ extracted, one deployment may hold at most `-max-files` entries, files plus
 directories (default 100,000), and 1 GiB of file contents. A deploy past
 either limit is rejected and nothing goes live.
 
+Two limits protect the whole server, whoever deploys (branch sync included):
+
+- **`-max-sites`** (default 100, `0` for no limit) caps how many sites exist.
+  Every site is a tailnet device and a Tailscale client in the server's
+  memory, so a glob grant could otherwise use up both. A deploy that would
+  create one more site is refused with `409 Conflict`. Existing sites can
+  always be deployed, even when there are already more than the limit. Delete
+  sites you no longer need, such as previews whose cleanup job never ran, or
+  raise the limit.
+- **At most 4 deploys run at once.** Further ones wait for their turn before
+  the server reads the upload (or, for branch sync, downloads it). The CLI
+  gives up after 10 minutes, waiting included. The GitHub Action has no
+  limit of its own: it waits until the step's or job's `timeout-minutes`.
+
 When run inside GitHub Actions, the CLI automatically records the commit,
 ref and run URL with the deployment.
 
@@ -635,11 +649,11 @@ public repos) or raise `-poll-interval`.
 | GET    | `/sites/{name}`              | tailnet| HTML page: retained deployments (live one marked) and the site's audit history |
 | GET    | `/api/sites`                 | tailnet| JSON list                |
 | GET    | `/api/whoami`                | tailnet| caller identity + grants: `login`, `node`, `tagged`, `tags` (a tagged node's ACL tags), `rules` |
-| POST   | `/api/sites/{name}/deploy`   | deploy | `application/gzip` tarball; `index.html` required at root. Optional headers `X-Tspages-Source-Url`, `-Commit`, `-Ref`, `-Run-Url` |
+| POST   | `/api/sites/{name}/deploy`   | deploy | `application/gzip` tarball; `index.html` required at root. 409 if it would exceed `-max-sites` or the site is managed by `sites.yaml`. Optional headers `X-Tspages-Source-Url`, `-Commit`, `-Ref`, `-Run-Url` |
 | GET    | `/api/sites/{name}/deployments` | tailnet | JSON list of retained deployments, newest first (`id`, `created_at`, `current`, `meta`) |
 | POST   | `/api/sites/{name}/rollback` | deploy | optional JSON `{"deployment": "<id>"}`; default is the deployment before the current one. 404 for an unknown ID, 409 if there is no older deployment |
 | DELETE | `/api/sites/{name}`          | deploy | 204                      |
-| GET    | `/api/audit?site=&limit=`    | tailnet| JSON audit entries, newest first; `site` filters, `limit` defaults to 100 (at most 1000) |
+| GET    | `/api/audit?site=&limit=`    | tailnet| JSON audit entries, newest first; `site` filters, `limit` defaults to 100 (at most 1000). `X-Tspages-Truncated: true` means older entries may exist beyond the part of the log that is searched |
 | POST   | `/api/sites/{name}/publish`  | public | serve the site on Funnel too; `{"site","public":true,"url"}`. 409 if Funnel can't be enabled (for example, no `funnel` node attribute) |
 | POST   | `/api/sites/{name}/unpublish`| public | back to tailnet-only; `{"site","public":false,"url"}` |
 
@@ -661,6 +675,13 @@ append-only and **never pruned**, so it outlives pruned deployments and
 deleted sites. It grows by a few hundred bytes per action; rotate or
 truncate it yourself (while `tspages serve` is stopped) if that ever
 matters.
+
+`/api/audit` and the site pages search only the last 4 MiB of the file (roughly
+10,000 entries), newest first, so a request costs the same however long
+the log gets. When that leaves out entries that might have matched, the API
+sets `X-Tspages-Truncated: true` and the site page says so. A deleted site's
+page answers `404` once its entries are further back than that. The file
+itself still has everything.
 
 Refused deploys, rollbacks, deletes, publishes and unpublishes are not in
 the audit log; they go to the server's log as
