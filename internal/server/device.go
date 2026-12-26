@@ -52,11 +52,19 @@ func tsDeviceID(ts *tsnet.Server) string {
 
 // deleteDevice removes a deleted site's device from the tailnet. Logging a
 // non-ephemeral node out only expires its key; the device, and its claim on
-// the hostname, would stay. A failure is logged with what was left behind:
-// it doesn't stop the site from being deleted.
+// the hostname, would stay. Without an OAuth client, or if the API call
+// fails, the device is recorded as left behind for `tspages prune-devices`.
+// Neither stops the site from being deleted.
 func (s *Server) deleteDevice(site, hostname, id string) {
 	if id == "" {
 		log.Printf("site %s: its device ID isn't known; if the device %q is still on the tailnet, remove it in the admin console", site, hostname)
+		return
+	}
+	left := leftDevice{ID: id, Site: site, Hostname: hostname, DeletedAt: time.Now().UTC()}
+	if s.cfg.DeleteDevice == nil {
+		left.Reason = "the server has no OAuth client"
+		s.recordLeftBehind(left)
+		log.Printf("site %s: device %s (%q) is left on the tailnet (no OAuth client); remove it with `tspages prune-devices`", site, id, hostname)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -65,7 +73,9 @@ func (s *Server) deleteDevice(site, hostname, id string) {
 	case errors.Is(err, tsapi.ErrNotFound):
 		log.Printf("site %s: the Tailscale API has no device %s (%q); it is already gone, or the OAuth client is for another tailnet", site, id, hostname)
 	case err != nil:
-		log.Printf("site %s: device %s (%q) is left behind on the tailnet, remove it in the admin console: %v", site, id, hostname, err)
+		left.Reason = err.Error()
+		s.recordLeftBehind(left)
+		log.Printf("site %s: device %s (%q) is left behind on the tailnet, remove it with `tspages prune-devices` or in the admin console: %v", site, id, hostname, err)
 	default:
 		log.Printf("site %s: removed device %s (%q) from the tailnet", site, id, hostname)
 	}

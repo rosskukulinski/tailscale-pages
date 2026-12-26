@@ -1,5 +1,5 @@
-// Package tsapi is the small part of the Tailscale API the server needs:
-// deleting a device, authenticated as an OAuth client.
+// Package tsapi is the small part of the Tailscale API tspages needs:
+// deleting a device, authenticated as an OAuth client or with an API key.
 package tsapi
 
 import (
@@ -48,9 +48,10 @@ func Rejected(err error) bool {
 		se.Code != http.StatusRequestTimeout && se.Code != http.StatusTooManyRequests
 }
 
-// Client calls the API as an OAuth client.
+// Client calls the API as an OAuth client, or with an API access token.
 type Client struct {
 	baseURL, id, secret string
+	apiKey              string // used as is when set; id and secret are then empty
 	http                *http.Client
 }
 
@@ -67,6 +68,14 @@ func New(baseURL, id, secret string) *Client {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// NewWithAPIKey returns a Client that authenticates with an API access
+// token (tskey-api-...), as a person's own credential would.
+func NewWithAPIKey(baseURL, key string) *Client {
+	c := New(baseURL, "", "")
+	c.apiKey = key
+	return c
 }
 
 // Check verifies that the API issues the client a token that can delete
@@ -101,6 +110,9 @@ func (c *Client) DeleteDevice(ctx context.Context, nodeID string) error {
 }
 
 func (c *Client) token(ctx context.Context) (string, error) {
+	if c.apiKey != "" {
+		return c.apiKey, nil
+	}
 	const op = "getting an OAuth token with the " + scope + " scope"
 	form := url.Values{
 		"grant_type":    {"client_credentials"},

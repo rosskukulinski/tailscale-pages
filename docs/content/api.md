@@ -18,6 +18,8 @@ weight: 80
 | GET    | `/api/audit?site=&limit=`    | tailnet| JSON audit entries, newest first; `site` filters, `limit` defaults to 100 (at most 1000) |
 | POST   | `/api/sites/{name}/publish`  | public | serve the site on Funnel too; `{"site","public":true,"url"}`. 409 if Funnel can't be enabled (for example, no `funnel` node attribute) |
 | POST   | `/api/sites/{name}/unpublish`| public | back to tailnet-only; `{"site","public":false,"url"}` |
+| GET    | `/api/left-behind-devices`   | deploy | JSON list of deleted sites' devices the server didn't remove (`id`, `site`, `hostname`, `deleted_at`, `reason`), for the sites the caller may deploy |
+| DELETE | `/api/left-behind-devices/{id}` | deploy | forget a device once it's removed from the tailnet (the server doesn't touch the tailnet); 204, 404 if not listed |
 
 State-changing requests (anything but `GET`, `HEAD` or `OPTIONS`) made by a
 web page on another origin, including another site on the tailnet, get 403;

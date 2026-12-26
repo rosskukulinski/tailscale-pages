@@ -31,11 +31,12 @@ provenance you can check:
 
 ```sh
 export TS_AUTHKEY=tskey-auth-...
-export TSPAGES_OAUTH_CLIENT_ID=... TSPAGES_OAUTH_CLIENT_SECRET=tskey-client-...
 tspages serve -data ./data
 ```
 
-From a checkout, `make run` does the same with those variables set. Settings
+From a checkout, `make run` does the same with `TS_AUTHKEY` set. To have
+the server remove a deleted site's device itself, also set the optional
+OAuth client ([Deleted sites and their devices](#deleted-sites-and-their-devices)). Settings
 come from flags or the environment; `.env.example` lists the common ones. The
 credentials are read from the environment only, so they don't show up in `ps`.
 
@@ -49,7 +50,7 @@ account and run into Let's Encrypt's limit of 10 registrations per IP every
 ### Or in a container
 
 ```sh
-cp .env.example .env    # fill in TS_AUTHKEY and TSPAGES_OAUTH_CLIENT_*
+cp .env.example .env    # fill in TS_AUTHKEY
 docker run -d --name tspages --restart unless-stopped \
   --env-file .env -v "$PWD/data:/data" \
   ghcr.io/rosskukulinski/tspages:0.1
@@ -61,24 +62,47 @@ No ports to publish: every node listens on the tailnet, not on the host.
 ### Deleted sites and their devices
 
 Logging a node out of the tailnet only expires its key: the device stays in
-the admin console, and may keep its name. So when a site is deleted (by
-`tspages delete`, or by the Action when a PR closes), the server logs its node
-out and then deletes the device through the Tailscale API, as the OAuth client
-in `TSPAGES_OAUTH_CLIENT_ID` and `TSPAGES_OAUTH_CLIENT_SECRET`.
+the admin console and keeps its name, so a site deployed again under that
+name would come up as `<name>-1`. tspages removes a deleted site's device
+(after `tspages delete`, or the Action's preview cleanup) in one of two ways.
 
-- **It's required.** `tspages serve` exits if either variable is missing or
-  the API rejects the client. If the API can't be reached at startup, the
-  server logs that and starts anyway. **Upgrading from a version without
-  this:** create the client ([Tailnet setup](setup.md), step 4) and set
-  both variables first, or the server won't come back up.
-- **Guard the secret.** Tailscale describes `devices:core` as able to
-  "authorize or remove machines", and doesn't say that the client's tags limit
-  which ones. Assume that whoever has the secret can remove any device on the
-  tailnet. tspages itself only deletes the device ID its own node reported,
-  and never looks devices up by name.
-- **If the API call fails**, the site is still deleted, and the server's log
-  names the device left behind. Remove it by hand: admin console → Machines →
-  the device → Remove.
-- **Devices that expired earlier aren't cleaned up.** Sites deleted before
-  you upgraded have left theirs behind. Look for expired `tag:pages` machines
-  that no longer match a site in `tspages list`, and remove them the same way.
+**From the server, with an OAuth client (optional).** Set
+`TSPAGES_OAUTH_CLIENT_ID` and `TSPAGES_OAUTH_CLIENT_SECRET` to a client with
+the `devices:core` write scope ([Tailnet setup](setup.md), step 4), and the
+server deletes the device through the Tailscale API as part of the delete.
+
+- **Weigh the secret.** `devices:core` can "read the list of all devices in
+  the tailnet, authorize or remove machines, and manipulate tags on devices".
+  The client's tags don't narrow that: they only limit the tags of the auth
+  keys it creates. A `tag:pages` client can remove any machine on the
+  tailnet, so the server then holds a credential for the whole tailnet.
+  tspages itself only deletes the device ID its own node reported, and never
+  looks devices up by name or tag.
+- Setting only one of the two variables, or a client the API rejects, stops
+  the server. If the API can't be reached at startup, the server logs that
+  and starts anyway.
+
+**From your machine, with `tspages prune-devices`.** Without an OAuth client
+(or when the API call fails) the server keeps a list of the devices it left
+behind, in `left-behind-devices.json` in its node state, and logs each one.
+An admin removes them later with their own credential, so nothing on the
+server can remove machines:
+
+```sh
+tspages prune-devices                  # list them
+export TAILSCALE_API_KEY=tskey-api-... # or TAILSCALE_OAUTH_CLIENT_ID and _SECRET (devices:core)
+tspages prune-devices -yes             # remove them from the tailnet
+```
+
+- It removes only the devices on the server's list, and only those of
+  sites you may deploy. It then tells the server to forget each one.
+- A device the API doesn't know stays on the list: it was removed by hand,
+  or your credential is for another tailnet. Once you've checked, add
+  `-forget-missing` to drop those.
+- The variables are the ones the Tailscale Terraform provider reads. An API
+  access token acts as you; create one in the admin console under
+  Settings → Keys.
+
+**Devices that expired before you upgraded** aren't on the list. Look for
+expired `tag:pages` machines that no longer match a site in `tspages list`,
+and remove them in the admin console: Machines → the device → Remove.

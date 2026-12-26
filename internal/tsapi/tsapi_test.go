@@ -104,3 +104,27 @@ func TestUnreachableIsNotRejected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// An API key is sent as the bearer token; no OAuth token is requested.
+func TestDeleteDeviceWithAPIKey(t *testing.T) {
+	var deleted []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v2/oauth/token", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("requested an OAuth token with an API key")
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	mux.HandleFunc("DELETE /api/v2/device/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer tskey-api-k" {
+			t.Errorf("Authorization = %q", got)
+		}
+		deleted = append(deleted, r.PathValue("id"))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	if err := NewWithAPIKey(ts.URL, "tskey-api-k").DeleteDevice(t.Context(), "n1CNTRL"); err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 1 || deleted[0] != "n1CNTRL" {
+		t.Fatalf("deleted %v, want n1CNTRL", deleted)
+	}
+}

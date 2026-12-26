@@ -36,7 +36,9 @@ change what tspages builds against.
   written; going live is only the `current` symlink swap.
 - `internal/server`: tsnet nodes, the control API, auth and static serving.
 - `internal/tsapi`: the Tailscale API call that deletes a removed site's
-  device.
+  device, made by the server (optional OAuth client) or by `tspages
+  prune-devices` (the admin's own credential). Devices the server couldn't
+  remove are listed in `left-behind-devices.json` (`internal/server/leftbehind.go`).
 - `internal/audit`: `<data>/audit.jsonl`, one line per successful deploy,
   rollback or delete. Append-only, never pruned.
 - `cmd/tspages`: the CLI. `action.yml` + `scripts/action.sh`: the Action.
